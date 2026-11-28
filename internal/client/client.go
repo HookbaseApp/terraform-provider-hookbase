@@ -22,16 +22,26 @@ type Client struct {
 }
 
 type APIError struct {
-	Error   string      `json:"error"`
-	Code    string      `json:"code,omitempty"`
-	Details interface{} `json:"details,omitempty"`
+	Error      string      `json:"error"`
+	Code       string      `json:"code,omitempty"`
+	RetryAfter int         `json:"retryAfter,omitempty"`
+	Details    interface{} `json:"details,omitempty"`
 }
 
 // StatusError is an error status the API answered. Its message is the API's error text, or the
-// raw body when there is none.
+// raw body when there is none. Code is the API's machine-readable code when it sent one (e.g.
+// SOURCE_CONNECTED, CONNECT_OUTCOME_UNKNOWN), and RetryAfter the seconds a 429 asked to wait.
 type StatusError struct {
 	StatusCode int
 	Message    string
+	Code       string
+	RetryAfter int
+}
+
+// HasCode reports whether err is an API error with the given code.
+func HasCode(err error, code string) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == code
 }
 
 func (e *StatusError) Error() string {
@@ -137,7 +147,22 @@ func retryAfter(h http.Header, fallback time.Duration) time.Duration {
 	return d
 }
 
+// requestOptions changes how doRequest retries one request.
+type requestOptions struct {
+	// once: send the request once. A failure that may have come after the server acted (a
+	// timeout, a dropped connection, a 5xx) is returned rather than retried, as for a POST, and a
+	// 429 is returned rather than waited out. For connecting a source to its provider: a second
+	// attempt can register a second webhook at the provider, and spends the API's connect limit
+	// (10 an hour), whose Retry-After can be most of an hour.
+	once bool
+}
+
 func (c *Client) doRequest(ctx context.Context, method, url string, body interface{}, result interface{}) error {
+	return c.doRequestWith(ctx, method, url, body, result, requestOptions{})
+}
+
+func (c *Client) doRequestWith(ctx context.Context, method, url string, body interface{}, result interface{}, opts requestOptions) error {
+	resend := resendable(method) && !opts.once
 	var jsonBody []byte
 	if body != nil {
 		var err error
@@ -165,7 +190,7 @@ func (c *Client) doRequest(ctx context.Context, method, url string, body interfa
 		if err != nil {
 			// A timeout or a dropped connection can come after the server acted, so only a
 			// request that can be sent again is, unless it never left.
-			if (resendable(method) || neverSent(err)) && attempt+1 < maxAttempts && ctx.Err() == nil {
+			if (resend || neverSent(err)) && attempt+1 < maxAttempts && ctx.Err() == nil {
 				if werr := wait(ctx, backoff(attempt)); werr == nil {
 					continue
 				}
@@ -178,7 +203,7 @@ func (c *Client) doRequest(ctx context.Context, method, url string, body interfa
 		// ReadAll error below is the one that tells us whether the response is usable.
 		_ = resp.Body.Close()
 		if err != nil {
-			if resendable(method) && attempt+1 < maxAttempts {
+			if resend && attempt+1 < maxAttempts {
 				if werr := wait(ctx, backoff(attempt)); werr == nil {
 					continue
 				}
@@ -190,13 +215,13 @@ func (c *Client) doRequest(ctx context.Context, method, url string, body interfa
 		retry := false
 		switch {
 		case resp.StatusCode == http.StatusTooManyRequests:
-			retry = attempt+1 < maxRateLimitAttempts
+			retry = !opts.once && attempt+1 < maxRateLimitAttempts
 			retryIn = retryAfter(resp.Header, backoff(attempt))
 		case resp.StatusCode == http.StatusServiceUnavailable:
-			retry = resendable(method) && attempt+1 < maxAttempts
+			retry = resend && attempt+1 < maxAttempts
 			retryIn = retryAfter(resp.Header, backoff(attempt))
 		case resp.StatusCode >= 500:
-			retry = resendable(method) && attempt+1 < maxAttempts
+			retry = resend && attempt+1 < maxAttempts
 			retryIn = backoff(attempt)
 		}
 		if retry {
@@ -212,7 +237,7 @@ func (c *Client) doRequest(ctx context.Context, method, url string, body interfa
 			if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error != "" {
 				msg = apiErr.Error
 			}
-			return &StatusError{StatusCode: resp.StatusCode, Message: msg}
+			return &StatusError{StatusCode: resp.StatusCode, Message: msg, Code: apiErr.Code, RetryAfter: apiErr.RetryAfter}
 		}
 
 		break

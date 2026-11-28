@@ -78,7 +78,8 @@ output "whatsapp_verify_token" {
 
 ## Connected sources
 
-A source connected to Stripe, GitHub or Paddle (in the dashboard, or with
+A source connected to Stripe, GitHub or Paddle (with
+[`hookbase_source_connection`](source_connection.md), in the dashboard, or with
 `PUT /api/sources/{id}/connection`) has its webhook registered by Hookbase, and the connection
 holds these settings fixed while it exists:
 
@@ -92,7 +93,8 @@ holds these settings fixed while it exists:
 on a connected source fails with an error that names the attribute and the fix, because the API
 refuses the change. Leave the duplicate and signature settings out of the configuration (unset,
 they follow the API) and remove `signing_secret` once the source is connected. To change any of
-them, disconnect the source first.
+them, disconnect the source first (destroy its `hookbase_source_connection`, or disconnect it in
+the dashboard).
 
 Before 0.8.0, `reject_invalid_signatures`, `dedup_enabled`, `dedup_strategy` and
 `dedup_window_hours` had defaults (false, false, auto and 24), so a connected source showed a
