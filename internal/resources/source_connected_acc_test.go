@@ -93,7 +93,7 @@ FROM sources WHERE id = '%[1]s';`, sourceID))
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(src, "reject_invalid_signatures", "false"),
 					resource.TestCheckResourceAttr(src, "dedup_window_hours", "24"),
-					resource.TestCheckNoResourceAttr(src, "connection.provider"),
+					resource.TestCheckNoResourceAttr(src, "provider_connection.provider"),
 					func(s *terraform.State) error {
 						sourceID = s.RootModule().Resources[src].Primary.ID
 						return nil
@@ -123,8 +123,8 @@ FROM sources WHERE id = '%[1]s';`, sourceID))
 					resource.TestCheckResourceAttr(src, "reject_invalid_signatures", "true"),
 					resource.TestCheckResourceAttr(src, "dedup_enabled", "true"),
 					resource.TestCheckResourceAttr(src, "dedup_window_hours", "168"),
-					resource.TestCheckResourceAttr(src, "connection.provider", "stripe"),
-					resource.TestCheckResourceAttr(src, "connection.reconcile_enabled", "false"),
+					resource.TestCheckResourceAttr(src, "provider_connection.provider", "stripe"),
+					resource.TestCheckResourceAttr(src, "provider_connection.reconcile_enabled", "false"),
 				),
 			},
 		},

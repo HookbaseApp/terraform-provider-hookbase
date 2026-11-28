@@ -83,7 +83,7 @@ type SourceResourceModel struct {
 	TransientMode           types.Bool   `tfsdk:"transient_mode"`
 	AllowedMethods          types.List   `tfsdk:"allowed_methods"`
 	IngestURL               types.String `tfsdk:"ingest_url"`
-	Connection              types.Object `tfsdk:"connection"`
+	Connection              types.Object `tfsdk:"provider_connection"`
 	CreatedAt               types.String `tfsdk:"created_at"`
 	UpdatedAt               types.String `tfsdk:"updated_at"`
 }
@@ -221,7 +221,7 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"reject_invalid_signatures": schema.BoolAttribute{
 				Description: "Reject webhooks with invalid signatures. When not configured, the API's value is " +
 					"kept: false for a new source, true once the source is connected to its provider " +
-					"(see connection). Removing it from configuration keeps the current value.",
+					"(see provider_connection). Removing it from configuration keeps the current value.",
 				Optional: true,
 				Computed: true,
 				PlanModifiers: []planmodifier.Bool{
@@ -314,7 +314,7 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Description: "The public URL for sending webhooks to this source.",
 				Computed:    true,
 			},
-			"connection": schema.SingleNestedAttribute{
+			"provider_connection": schema.SingleNestedAttribute{
 				Description: "The source's connection to its provider (Stripe, GitHub or Paddle), made in the " +
 					"dashboard or with the API, or null when it isn't connected. While connected, the " +
 					"provider issues the signing secret and the source keeps signature rejection on and " +
