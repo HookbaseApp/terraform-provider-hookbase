@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -51,6 +52,7 @@ func newSourceModel(name, slug string) SourceResourceModel {
 		TransientMode:           types.BoolValue(false),
 		AllowedMethods:          nullList,
 		IngestURL:               types.StringUnknown(),
+		Connection:              types.ObjectUnknown(sourceConnectionAttrTypes),
 		CreatedAt:               types.StringUnknown(),
 		UpdatedAt:               types.StringUnknown(),
 	}
@@ -372,6 +374,7 @@ func importState(t *testing.T, r *SourceResource, id string) tfsdk.State {
 	m := SourceResourceModel{
 		ID: types.StringValue(id), IPAllowlist: nullList, IPDenylist: nullList,
 		EncryptFields: nullList, MaskFields: nullList, AllowedMethods: nullList,
+		Connection: types.ObjectNull(sourceConnectionAttrTypes),
 	}
 	if d := st.Set(context.Background(), &m); d.HasError() {
 		t.Fatalf("state.Set: %v", d)
@@ -393,6 +396,7 @@ func appliedModel() SourceResourceModel {
 	m.VerifiesWithoutSecret = types.BoolValue(false)
 	m.AwaitingSigningSecret = types.BoolValue(false)
 	m.IngestURL = types.StringNull()
+	m.Connection = types.ObjectNull(sourceConnectionAttrTypes)
 	m.CreatedAt = types.StringValue("2026-10-01T00:00:00Z")
 	m.UpdatedAt = types.StringValue("2026-10-01T00:00:00Z")
 	m.IPAllowlist, _ = types.ListValueFrom(context.Background(), types.StringType, []string{"10.0.0.0/8"})
@@ -787,4 +791,201 @@ func TestSourceCatalogProviderPlan(t *testing.T) {
 	if resp := run(types.StringValue("github"), types.StringValue("gitlab"), types.StringValue("gitlab")); !resp.RequiresReplace {
 		t.Error("changed: no replace")
 	}
+}
+
+// The four settings a provider connection holds fixed have no default: unset, they follow the API
+// (and so the connection), so connecting a source in the dashboard doesn't make every later plan
+// try to put the old defaults back, which the API refuses with 409 SOURCE_CONNECTED.
+func TestSourceSchema_ConnectionHeldSettingsFollowTheAPI(t *testing.T) {
+	r := &SourceResource{}
+	attrs := sourceSchema(t, r).Schema.Attributes
+	for _, name := range []string{"reject_invalid_signatures", "dedup_enabled", "dedup_strategy", "dedup_window_hours"} {
+		a := attrs[name]
+		if !a.IsOptional() || !a.IsComputed() {
+			t.Errorf("%s: optional=%v computed=%v, want both", name, a.IsOptional(), a.IsComputed())
+		}
+		var hasDefault, keepsState bool
+		switch v := a.(type) {
+		case schema.BoolAttribute:
+			hasDefault, keepsState = v.Default != nil, len(v.PlanModifiers) > 0
+		case schema.StringAttribute:
+			hasDefault, keepsState = v.Default != nil, len(v.PlanModifiers) > 0
+		case schema.Int64Attribute:
+			hasDefault, keepsState = v.Default != nil, len(v.PlanModifiers) > 0
+		default:
+			t.Fatalf("%s: unexpected attribute type %T", name, a)
+		}
+		if hasDefault || !keepsState {
+			t.Errorf("%s: default=%v useStateForUnknown=%v, want no default and the state kept", name, hasDefault, keepsState)
+		}
+	}
+}
+
+// Unset, they are left out of the create body, and the API applies its own defaults.
+func TestSourceCreate_UnsetConnectionHeldSettingsAreOmitted(t *testing.T) {
+	plan := newSourceModel("s", "s")
+	plan.RejectInvalidSignatures = types.BoolUnknown()
+	plan.DedupEnabled = types.BoolUnknown()
+	plan.DedupStrategy = types.StringUnknown()
+	plan.DedupWindowHours = types.Int64Unknown()
+	req, diags := buildCreateSourceRequest(context.Background(), plan)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	b, _ := json.Marshal(req)
+	var body map[string]any
+	_ = json.Unmarshal(b, &body)
+	for _, k := range []string{"rejectInvalidSignatures", "dedupEnabled", "dedupStrategy", "dedupWindowHours"} {
+		if _, ok := body[k]; ok {
+			t.Errorf("create body has %s = %v, want it omitted", k, body[k])
+		}
+	}
+}
+
+func connectedStripeSource() client.Source {
+	s := baseSource("stripe")
+	s.HasSigningSecret = true
+	s.RejectInvalidSignatures = true
+	s.DedupEnabled = true
+	s.DedupWindowHours = 168
+	s.Connection = &client.SourceConnectionSummary{Provider: "stripe", Status: "active", Environment: "test", ReconcileEnabled: true}
+	return s
+}
+
+func TestSourceRead_MapsConnection(t *testing.T) {
+	f := &fakeSourceAPI{t: t, source: connectedStripeSource(), secret: "whsec_issued"}
+	r := newTestSourceResource(t, f)
+	resp := resource.ReadResponse{State: stateFrom(t, r, appliedModel())}
+	r.Read(context.Background(), resource.ReadRequest{State: stateFrom(t, r, appliedModel())}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	got := readModel(t, resp.State)
+	attrs := got.Connection.Attributes()
+	if attrs["provider"].(types.String).ValueString() != "stripe" || attrs["status"].(types.String).ValueString() != "active" ||
+		attrs["environment"].(types.String).ValueString() != "test" || !attrs["reconcile_enabled"].(types.Bool).ValueBool() {
+		t.Errorf("connection = %v", got.Connection)
+	}
+	if !got.RejectInvalidSignatures.ValueBool() || !got.DedupEnabled.ValueBool() || got.DedupWindowHours.ValueInt64() != 168 {
+		t.Errorf("reject=%v dedup=%v window=%v, want the connected values", got.RejectInvalidSignatures, got.DedupEnabled, got.DedupWindowHours)
+	}
+
+	f.source = baseSource("stripe")
+	resp = resource.ReadResponse{State: stateFrom(t, r, got)}
+	r.Read(context.Background(), resource.ReadRequest{State: stateFrom(t, r, got)}, &resp)
+	if got := readModel(t, resp.State); !got.Connection.IsNull() {
+		t.Errorf("after disconnect connection = %v, want null", got.Connection)
+	}
+}
+
+// connectedModel is the refreshed state of a stripe source connected in the dashboard after
+// Terraform created it: the provider issued a new secret and the connection set its settings.
+func connectedModel(t *testing.T) SourceResourceModel {
+	t.Helper()
+	m := appliedModel()
+	m.ProviderType = types.StringValue("stripe")
+	m.SigningSecret = types.StringValue("whsec_issued")
+	m.RejectInvalidSignatures = types.BoolValue(true)
+	m.DedupEnabled = types.BoolValue(true)
+	m.DedupStrategy = types.StringValue("auto")
+	m.DedupWindowHours = types.Int64Value(168)
+	var diags diag.Diagnostics
+	m.Connection = connectionToState(&client.SourceConnectionSummary{Provider: "stripe", Status: "active", Environment: "test", ReconcileEnabled: true}, &diags)
+	if diags.HasError() {
+		t.Fatal(diags)
+	}
+	return m
+}
+
+func modifySourcePlan(t *testing.T, plan, state SourceResourceModel, configSecret types.String) (SourceResourceModel, diag.Diagnostics) {
+	t.Helper()
+	r := &SourceResource{}
+	cfg := plan
+	cfg.SigningSecret = configSecret
+	resp := resource.ModifyPlanResponse{Plan: planFrom(t, r, plan)}
+	r.ModifyPlan(context.Background(), resource.ModifyPlanRequest{
+		Config: configOf(t, r, &cfg), Plan: planFrom(t, r, plan), State: stateFrom(t, r, state),
+	}, &resp)
+	var got SourceResourceModel
+	resp.Plan.Get(context.Background(), &got)
+	return got, resp.Diagnostics
+}
+
+func TestSourceModifyPlan_ConnectedSource(t *testing.T) {
+	state := connectedModel(t)
+
+	t.Run("a configuration that leaves the held settings out plans cleanly and updates without a 409", func(t *testing.T) {
+		// What the framework plans for the unset attributes: UseStateForUnknown keeps the state.
+		plan := state
+		plan.Name = types.StringValue("renamed")
+		got, diags := modifySourcePlan(t, plan, state, types.StringNull())
+		if diags.HasError() {
+			t.Fatalf("ModifyPlan: %v", diags)
+		}
+		body := marshalUpdate(t, got, state)
+		if body["rejectInvalidSignatures"] != true || body["dedupEnabled"] != true || body["dedupStrategy"] != "auto" || body["dedupWindowHours"] != float64(168) {
+			t.Errorf("update body = %v, want the connected values sent back", body)
+		}
+		for _, k := range []string{"provider", "signingSecret"} {
+			if _, ok := body[k]; ok {
+				t.Errorf("update body has %s, which the API refuses on a connected source", k)
+			}
+		}
+		if v, ok := body["dedupCustomHeader"]; !ok || v != nil {
+			t.Errorf("dedupCustomHeader = %v (present %v), want null, which the API allows", v, ok)
+		}
+	})
+
+	t.Run("a configured secret equal to the issued one is fine", func(t *testing.T) {
+		_, diags := modifySourcePlan(t, state, state, types.StringValue("whsec_issued"))
+		if diags.HasError() {
+			t.Fatalf("ModifyPlan: %v", diags)
+		}
+	})
+
+	cases := []struct {
+		attribute string
+		mutate    func(*SourceResourceModel)
+		secret    types.String
+		want      string
+	}{
+		{"signing_secret", func(m *SourceResourceModel) { m.SigningSecret = types.StringValue("whsec_old") }, types.StringValue("whsec_old"), "Remove signing_secret"},
+		{"provider_type", func(m *SourceResourceModel) { m.ProviderType = types.StringNull() }, types.StringNull(), `provider_type = "stripe"`},
+		{"provider_type", func(m *SourceResourceModel) { m.ProviderType = types.StringValue("github") }, types.StringNull(), `provider_type = "stripe"`},
+		{"reject_invalid_signatures", func(m *SourceResourceModel) { m.RejectInvalidSignatures = types.BoolValue(false) }, types.StringNull(), "set it to true"},
+		{"dedup_enabled", func(m *SourceResourceModel) { m.DedupEnabled = types.BoolValue(false) }, types.StringNull(), "set it to true"},
+		{"dedup_strategy", func(m *SourceResourceModel) { m.DedupStrategy = types.StringValue("payload_hash") }, types.StringNull(), `set it to "auto"`},
+		{"dedup_window_hours", func(m *SourceResourceModel) { m.DedupWindowHours = types.Int64Value(24) }, types.StringNull(), "set it to 168"},
+		{"dedup_custom_header", func(m *SourceResourceModel) { m.DedupCustomHeader = types.StringValue("X-Request-Id") }, types.StringNull(), "Remove dedup_custom_header"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.attribute+" "+tc.want, func(t *testing.T) {
+			plan := state
+			tc.mutate(&plan)
+			_, diags := modifySourcePlan(t, plan, state, tc.secret)
+			if diags.ErrorsCount() != 1 {
+				t.Fatalf("errors = %v, want exactly one", diags)
+			}
+			d := diags.Errors()[0]
+			dp, ok := d.(diag.DiagnosticWithPath)
+			if !ok || !dp.Path().Equal(path.Root(tc.attribute)) {
+				t.Errorf("error is not on %s: %v", tc.attribute, d)
+			}
+			if !strings.Contains(d.Detail(), tc.want) || !strings.Contains(d.Detail(), "connected to Stripe") {
+				t.Errorf("detail = %q, want it to name Stripe and contain %q", d.Detail(), tc.want)
+			}
+		})
+	}
+
+	t.Run("the same values on a source that isn't connected plan cleanly", func(t *testing.T) {
+		unconnected := state
+		unconnected.Connection = types.ObjectNull(sourceConnectionAttrTypes)
+		plan := unconnected
+		plan.RejectInvalidSignatures = types.BoolValue(false)
+		plan.DedupWindowHours = types.Int64Value(24)
+		plan.DedupCustomHeader = types.StringValue("X-Request-Id")
+		if _, diags := modifySourcePlan(t, plan, unconnected, types.StringNull()); diags.HasError() {
+			t.Fatalf("ModifyPlan: %v", diags)
+		}
+	})
 }
