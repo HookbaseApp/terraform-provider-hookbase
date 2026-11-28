@@ -2,15 +2,17 @@ package resources
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -24,6 +26,24 @@ import (
 // API answers GET sources/:id/verify-token with a 400 for every other provider.
 var metaVerifyTokenProviders = map[string]bool{
 	"whatsapp": true,
+}
+
+// connectedDedupWindowHours is the shortest duplicate window a connected source may have
+// (CONNECTED_DEDUP_WINDOW_HOURS in api/src/services/connections): connecting sets 168.
+const connectedDedupWindowHours = 168
+
+// sourceConnectionAttrTypes is the shape of the computed connection attribute.
+var sourceConnectionAttrTypes = map[string]attr.Type{
+	"provider":          types.StringType,
+	"status":            types.StringType,
+	"environment":       types.StringType,
+	"reconcile_enabled": types.BoolType,
+}
+
+var connectionProviderNames = map[string]string{
+	"stripe": "Stripe",
+	"github": "GitHub",
+	"paddle": "Paddle",
 }
 
 var (
@@ -63,6 +83,7 @@ type SourceResourceModel struct {
 	TransientMode           types.Bool   `tfsdk:"transient_mode"`
 	AllowedMethods          types.List   `tfsdk:"allowed_methods"`
 	IngestURL               types.String `tfsdk:"ingest_url"`
+	Connection              types.Object `tfsdk:"provider_connection"`
 	CreatedAt               types.String `tfsdk:"created_at"`
 	UpdatedAt               types.String `tfsdk:"updated_at"`
 }
@@ -198,10 +219,14 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				},
 			},
 			"reject_invalid_signatures": schema.BoolAttribute{
-				Description: "Reject webhooks with invalid signatures.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
+				Description: "Reject webhooks with invalid signatures. When not configured, the API's value is " +
+					"kept: false for a new source, true once the source is connected to its provider " +
+					"(see provider_connection). Removing it from configuration keeps the current value.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"rate_limit_per_minute": schema.Int64Attribute{
 				Description: "Rate limit per minute (1-100000). Requires paid plan.",
@@ -240,25 +265,37 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				ElementType: types.StringType,
 			},
 			"dedup_enabled": schema.BoolAttribute{
-				Description: "Enable event deduplication.",
-				Optional:    true,
-				Computed:    true,
-				Default:     booldefault.StaticBool(false),
+				Description: "Enable event deduplication. When not configured, the API's value is kept: false for " +
+					"a new source, true once the source is connected to its provider. Removing it from " +
+					"configuration keeps the current value.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"dedup_strategy": schema.StringAttribute{
-				Description: "Deduplication strategy: auto, provider_id, payload_hash, idempotency_key, or none.",
-				Optional:    true,
-				Computed:    true,
-				Default:     stringdefault.StaticString("auto"),
+				Description: "Deduplication strategy: auto, provider_id, payload_hash, idempotency_key, or none. " +
+					"When not configured, the API's value is kept (auto for a new source). A connected source " +
+					"must use auto.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"dedup_window_hours": schema.Int64Attribute{
-				Description: "Deduplication window in hours (1-168).",
-				Optional:    true,
-				Computed:    true,
-				Default:     int64default.StaticInt64(24),
+				Description: "Deduplication window in hours (1-168). When not configured, the API's value is kept: " +
+					"24 for a new source, 168 once the source is connected to its provider, which is the " +
+					"only value a connected source accepts.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.Int64{
+					int64planmodifier.UseStateForUnknown(),
+				},
 			},
 			"dedup_custom_header": schema.StringAttribute{
-				Description: "Custom header name for idempotency key dedup strategy.",
+				Description: "Custom header name for idempotency key dedup strategy. A connected source can't have one.",
 				Optional:    true,
 			},
 			"transient_mode": schema.BoolAttribute{
@@ -276,6 +313,33 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"ingest_url": schema.StringAttribute{
 				Description: "The public URL for sending webhooks to this source.",
 				Computed:    true,
+			},
+			"provider_connection": schema.SingleNestedAttribute{
+				Description: "The source's connection to its provider (Stripe, GitHub or Paddle), made in the " +
+					"dashboard or with the API, or null when it isn't connected. While connected, the " +
+					"provider issues the signing secret and the source keeps signature rejection on and " +
+					"duplicate detection on (strategy auto, 168-hour window, no custom header). Planning a " +
+					"change to any of those, or to provider_type, is an error: remove the attribute from " +
+					"configuration (or match the connected value), or disconnect the source first.",
+				Computed: true,
+				Attributes: map[string]schema.Attribute{
+					"provider": schema.StringAttribute{
+						Description: "stripe, github or paddle.",
+						Computed:    true,
+					},
+					"status": schema.StringAttribute{
+						Description: "pending, active, error or credential_invalid.",
+						Computed:    true,
+					},
+					"environment": schema.StringAttribute{
+						Description: "live, test (Stripe) or sandbox (Paddle), from the provider key.",
+						Computed:    true,
+					},
+					"reconcile_enabled": schema.BoolAttribute{
+						Description: "Whether recovery of missed events is on.",
+						Computed:    true,
+					},
+				},
 			},
 			"created_at": schema.StringAttribute{
 				Description: "Creation timestamp.",
@@ -419,7 +483,9 @@ func (r *SourceResource) Update(ctx context.Context, req resource.UpdateRequest,
 // ModifyPlan marks the values a provider_type change can alter server-side as unknown, so the
 // plan doesn't promise the prior state for them: the API clears the secret when switching to a
 // provider that takes none (or issues it after registration), generates a verify token when
-// switching to WhatsApp, and derives the three status flags from provider and secret.
+// switching to WhatsApp, and derives the three status flags from provider and secret. On a
+// connected source it also fails the plan for a change the connection doesn't allow
+// (checkConnectedSettings).
 func (r *SourceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	// Create or destroy: nothing in state to carry over.
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
@@ -455,7 +521,69 @@ func (r *SourceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 		plan.AwaitingSigningSecret = types.BoolUnknown()
 	}
 
+	checkConnectedSettings(plan, state, configSecret, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+}
+
+// checkConnectedSettings fails the plan when the refreshed source is connected to its provider and
+// the plan would change a setting the connection holds fixed. The API refuses that PATCH with 409
+// SOURCE_CONNECTED (connectedSettingChanges in api/src/routes/sources.ts, whose rules this
+// mirrors), so the error comes at plan time instead, naming the attribute and the fix.
+//
+// The four attributes with no default follow the API when unset, so a configuration that leaves
+// them out never conflicts. A configured signing_secret does once the provider has issued a new
+// one, and so does an unset provider_type on a source the connection gave a provider.
+func checkConnectedSettings(plan, state SourceResourceModel, configSecret types.String, diags *diag.Diagnostics) {
+	if state.Connection.IsNull() || state.Connection.IsUnknown() {
+		return
+	}
+	connProvider := ""
+	if v, ok := state.Connection.Attributes()["provider"].(types.String); ok {
+		connProvider = v.ValueString()
+	}
+	name := connectionProviderNames[connProvider]
+	if name == "" {
+		name = "its provider"
+	}
+	conflict := func(attribute, held, fix string) {
+		diags.AddAttributeError(path.Root(attribute), "Setting held by the source's connection",
+			fmt.Sprintf("This source is connected to %s, which holds %s fixed while the source is connected. %s "+
+				"To change it, disconnect the source first (in the dashboard, or DELETE "+
+				"/api/sources/{id}/connection).", name, held, fix))
+	}
+
+	if !configSecret.IsNull() && !configSecret.IsUnknown() && !plan.SigningSecret.Equal(state.SigningSecret) {
+		conflict("signing_secret", "the signing secret",
+			fmt.Sprintf("Remove signing_secret from the configuration: %s issued a new one when the source was "+
+				"connected, and Terraform keeps it in state.", name))
+	}
+	if !plan.ProviderType.IsUnknown() && !plan.ProviderType.Equal(state.ProviderType) {
+		want := state.ProviderType.ValueString()
+		if state.ProviderType.IsNull() {
+			want = connProvider
+		}
+		conflict("provider_type", "the provider", fmt.Sprintf("Set provider_type = %q.", want))
+	}
+	if !plan.RejectInvalidSignatures.IsNull() && !plan.RejectInvalidSignatures.IsUnknown() && !plan.RejectInvalidSignatures.ValueBool() {
+		conflict("reject_invalid_signatures", "signature rejection on",
+			"Remove reject_invalid_signatures from the configuration, or set it to true.")
+	}
+	if !plan.DedupEnabled.IsNull() && !plan.DedupEnabled.IsUnknown() && !plan.DedupEnabled.ValueBool() {
+		conflict("dedup_enabled", "duplicate detection on",
+			"Remove dedup_enabled from the configuration, or set it to true.")
+	}
+	if v := knownString(plan.DedupStrategy); v != nil && *v != "" && *v != "auto" {
+		conflict("dedup_strategy", "the duplicate strategy at auto",
+			"Remove dedup_strategy from the configuration, or set it to \"auto\".")
+	}
+	if v := knownInt(plan.DedupWindowHours); v != nil && *v < connectedDedupWindowHours {
+		conflict("dedup_window_hours", fmt.Sprintf("the duplicate window at %d hours", connectedDedupWindowHours),
+			fmt.Sprintf("Remove dedup_window_hours from the configuration, or set it to %d.", connectedDedupWindowHours))
+	}
+	if v := knownString(plan.DedupCustomHeader); v != nil && *v != "" {
+		conflict("dedup_custom_header", "duplicate detection without a custom header",
+			"Remove dedup_custom_header from the configuration.")
+	}
 }
 
 // readSigningSecret returns the source's secret for state. A source with no secret (built-in
@@ -610,6 +738,7 @@ func mapSourceToState(ctx context.Context, source *client.Source, state *SourceR
 	state.DedupCustomHeader = stringPtrToValue(source.DedupCustomHeader)
 	state.TransientMode = types.BoolValue(source.TransientMode)
 	state.IngestURL = stringPtrToValue(source.IngestURL)
+	state.Connection = connectionToState(source.Connection, diags)
 	if source.CreatedAt != "" {
 		state.CreatedAt = types.StringValue(source.CreatedAt)
 	}
@@ -628,6 +757,22 @@ func mapSourceToState(ctx context.Context, source *client.Source, state *SourceR
 	state.EncryptFields = listToState(ctx, source.EncryptFields, state.EncryptFields, diags)
 	state.MaskFields = listToState(ctx, source.MaskFields, state.MaskFields, diags)
 	state.AllowedMethods = listToState(ctx, source.AllowedMethods, state.AllowedMethods, diags)
+}
+
+// connectionToState is the connection attribute for a source's connection summary, null when the
+// source isn't connected.
+func connectionToState(c *client.SourceConnectionSummary, diags *diag.Diagnostics) types.Object {
+	if c == nil {
+		return types.ObjectNull(sourceConnectionAttrTypes)
+	}
+	obj, d := types.ObjectValue(sourceConnectionAttrTypes, map[string]attr.Value{
+		"provider":          types.StringValue(c.Provider),
+		"status":            types.StringValue(c.Status),
+		"environment":       types.StringValue(c.Environment),
+		"reconcile_enabled": types.BoolValue(c.ReconcileEnabled),
+	})
+	diags.Append(d...)
+	return obj
 }
 
 // Request-building helpers: known* return nil (omit) for a null or unknown value; nullable*

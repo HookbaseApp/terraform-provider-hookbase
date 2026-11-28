@@ -44,8 +44,20 @@ type Source struct {
 	TransientMode           bool     `json:"transientMode"`
 	AllowedMethods          []string `json:"allowedMethods"`
 	IngestURL               *string  `json:"ingestUrl,omitempty"`
-	CreatedAt               string   `json:"createdAt"`
-	UpdatedAt               string   `json:"updatedAt"`
+	// Connection is set while the source is connected to its provider (Connected Sources). The
+	// connection then holds the signing secret, the provider and the signature and duplicate
+	// settings fixed, and the API answers 409 SOURCE_CONNECTED to a PATCH that changes them.
+	Connection *SourceConnectionSummary `json:"connection"`
+	CreatedAt  string                   `json:"createdAt"`
+	UpdatedAt  string                   `json:"updatedAt"`
+}
+
+// SourceConnectionSummary is what GET /sources/:id reports about a source's provider connection.
+type SourceConnectionSummary struct {
+	Provider         string `json:"provider"`
+	Status           string `json:"status"`
+	Environment      string `json:"environment"`
+	ReconcileEnabled bool   `json:"reconcileEnabled"`
 }
 
 type CreateSourceRequest struct {
