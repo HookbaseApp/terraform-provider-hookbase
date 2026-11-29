@@ -28,6 +28,11 @@ archives:
 checksum:
   name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
   algorithm: sha256
+  # The Terraform Registry refuses a version whose signed SHA256SUMS doesn't list the manifest
+  # ("missing SHA256 checksum for [..._manifest.json]"). Same name as the release asset below.
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
 
 signs:
   - artifacts: checksum
