@@ -66,6 +66,7 @@ type DestinationResourceModel struct {
 	IsActive               types.Bool   `tfsdk:"is_active"`
 	SigningSecret          types.String `tfsdk:"signing_secret"`
 	HasSigningSecret       types.Bool   `tfsdk:"has_signing_secret"`
+	Purpose                types.String `tfsdk:"purpose"`
 	CreatedAt              types.String `tfsdk:"created_at"`
 	UpdatedAt              types.String `tfsdk:"updated_at"`
 }
@@ -243,6 +244,26 @@ func (r *DestinationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					boolplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"purpose": schema.StringAttribute{
+				Description: "live (the default) or shadow. A shadow destination receives sampled, PII-scrubbed " +
+					"copies of the events its routes match, for a dev tunnel or a preview deployment, and never " +
+					"a production delivery; see hookbase_route's sample_rate. It must be an http destination " +
+					"without a static IP, its url must be an external host or one of the organization's own " +
+					"tunnel URLs, and it needs a plan with shadow traffic (Pro or Business); the API enforces " +
+					"these rules and its error says which one failed. A destination's purpose never changes: " +
+					"changing it forces a new resource, and removing it from configuration keeps the current value.",
+				Optional: true,
+				Computed: true,
+				Validators: []validator.String{
+					stringvalidator.OneOf("live", "shadow"),
+				},
+				PlanModifiers: []planmodifier.String{
+					// First, so an unset value plans as the current one rather than unknown, which
+					// RequiresReplace would read as a change.
+					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.RequiresReplace(),
+				},
+			},
 			"created_at": schema.StringAttribute{
 				Description: "Creation timestamp.",
 				Computed:    true,
@@ -390,7 +411,7 @@ func (r *DestinationResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	plannedSecret, plannedHasSecret := plan.SigningSecret, plan.HasSigningSecret
+	plannedSecret, plannedHasSecret, plannedPurpose := plan.SigningSecret, plan.HasSigningSecret, plan.Purpose
 	mapDestinationToState(ctx, dest, &plan, &resp.Diagnostics)
 	if plan.AuthConfig.IsUnknown() {
 		plan.AuthConfig = authConfigFromAPI(ctx, dest, &resp.Diagnostics)
@@ -404,6 +425,11 @@ func (r *DestinationResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	if plannedSecret.IsUnknown() {
 		plan.SigningSecret = r.readSigningSecret(ctx, dest, types.StringNull(), &resp.Diagnostics)
+	}
+	// purpose never changes in place (RequiresReplace), so a known planned value is the prior
+	// state's and stands, null included for a state that predates it and was not refreshed.
+	if !plannedPurpose.IsUnknown() {
+		plan.Purpose = plannedPurpose
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -479,6 +505,8 @@ func buildCreateDestinationRequest(ctx context.Context, plan *DestinationResourc
 	createReq.BatchWindowSeconds = knownInt(plan.BatchWindowSeconds)
 	createReq.UseStaticIP = knownBool(plan.UseStaticIP)
 	createReq.Throttle = throttleFromPlan(plan)
+	// Sent only when configured: unset, the API makes a live destination.
+	createReq.Purpose = knownString(plan.Purpose)
 
 	diags.Append(mapToStringMap(ctx, plan.Headers, &createReq.Headers)...)
 	diags.Append(mapToStringMap(ctx, plan.AuthConfig, &createReq.AuthConfig)...)
@@ -494,6 +522,7 @@ func buildCreateDestinationRequest(ctx context.Context, plan *DestinationResourc
 // to the API's defaults) so the stored value doesn't outlive it. auth_config is Computed and keeps
 // its state value when removed, so it is simply re-sent. type is sent unchanged (the API accepts
 // the current type and refuses any other; RequiresReplace plans a change as a new destination).
+// purpose is never sent: it can't change, and RequiresReplace plans a change as a new destination.
 func buildUpdateDestinationRequest(ctx context.Context, plan, state *DestinationResourceModel) (client.UpdateDestinationRequest, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	updateReq := client.UpdateDestinationRequest{
@@ -651,6 +680,7 @@ func mapDestinationToState(ctx context.Context, dest *client.Destination, state 
 	state.UseStaticIP = types.BoolValue(dest.UseStaticIP)
 	state.IsActive = types.BoolValue(dest.IsActive)
 	state.HasSigningSecret = types.BoolValue(dest.HasSigningSecret)
+	state.Purpose = destinationPurposeToState(dest.Purpose)
 	if dest.CreatedAt != "" {
 		state.CreatedAt = types.StringValue(dest.CreatedAt)
 	}
@@ -669,6 +699,15 @@ func mapDestinationToState(ctx context.Context, dest *client.Destination, state 
 	default:
 		state.Headers = types.MapNull(types.StringType)
 	}
+}
+
+// destinationPurposeToState is purpose as the API reports it, kept as sent so a value added later
+// reads back unchanged. An API that predates purpose omits it, and every destination it has is live.
+func destinationPurposeToState(purpose *string) types.String {
+	if purpose == nil || *purpose == "" {
+		return types.StringValue("live")
+	}
+	return types.StringValue(*purpose)
 }
 
 // Helper to convert types.Map to map[string]string for client requests

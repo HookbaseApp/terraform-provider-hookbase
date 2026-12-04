@@ -31,3 +31,15 @@ resource "hookbase_route" "audit_log" {
   circuit_failure_threshold = 10
   circuit_cooldown_seconds  = 300
 }
+
+# Shadow route: a route to a shadow destination copies a sample of the matching events (here one
+# in four) without touching production delivery. mode reads "shadow". Left unset, sample_rate keeps
+# the route's current value (1, every matching event, for a new route). A shadow route has no
+# failover, and a route can't move between a live and a shadow destination: replace it instead.
+resource "hookbase_route" "stripe_to_preview" {
+  name           = "stripe-to-preview"
+  source_id      = hookbase_source.stripe.id
+  destination_id = hookbase_destination.preview.id
+  filter_id      = hookbase_filter.high_value.id
+  sample_rate    = 0.25
+}

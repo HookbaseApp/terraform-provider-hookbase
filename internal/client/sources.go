@@ -43,7 +43,15 @@ type Source struct {
 	DedupCustomHeader       *string  `json:"dedupCustomHeader"`
 	TransientMode           bool     `json:"transientMode"`
 	AllowedMethods          []string `json:"allowedMethods"`
-	IngestURL               *string  `json:"ingestUrl,omitempty"`
+	// VerificationMethod is how ingest checks a request (API 0154): "signature" (the provider's
+	// scheme), or a static credential in a header: "bearer", "basic" or "header". The credential
+	// is the signing secret. Kept as a string so a method added later reads back as sent; nil from
+	// an API that predates it, which checked signatures only.
+	VerificationMethod *string `json:"verificationMethod"`
+	// VerificationHeader is the header a "header" source reads its token from, stored lowercase;
+	// null for every other method.
+	VerificationHeader *string `json:"verificationHeader"`
+	IngestURL          *string `json:"ingestUrl,omitempty"`
 	// Connection is set while the source is connected to its provider (Connected Sources). The
 	// connection then holds the signing secret, the provider and the signature and duplicate
 	// settings fixed, and the API answers 409 SOURCE_CONNECTED to a PATCH that changes them.
@@ -81,6 +89,8 @@ type CreateSourceRequest struct {
 	TransientMode           *bool    `json:"transientMode,omitempty"`
 	AllowedMethods          []string `json:"allowedMethods,omitempty"`
 	CatalogProvider         *string  `json:"catalogProvider,omitempty"`
+	VerificationMethod      *string  `json:"verificationMethod,omitempty"`
+	VerificationHeader      *string  `json:"verificationHeader,omitempty"`
 }
 
 // UpdateSourceRequest is the PATCH body. A nil field is omitted and leaves the stored value alone.
@@ -88,6 +98,8 @@ type CreateSourceRequest struct {
 // can never send, so those fields are double pointers (and pointers to slices): a non-nil outer
 // pointer to a nil value marshals as null. Use Set/Null to build them. catalogProvider has no
 // field: the API sets it at create only and answers 400 to a PATCH that carries it.
+// VerificationHeader given null clears the header, which only a source leaving "header" auth can
+// do; the API clears it itself when the method changes.
 type UpdateSourceRequest struct {
 	Name                    *string   `json:"name,omitempty"`
 	Description             **string  `json:"description,omitempty"`
@@ -108,6 +120,8 @@ type UpdateSourceRequest struct {
 	DedupCustomHeader       **string  `json:"dedupCustomHeader,omitempty"`
 	TransientMode           *bool     `json:"transientMode,omitempty"`
 	AllowedMethods          *[]string `json:"allowedMethods,omitempty"`
+	VerificationMethod      *string   `json:"verificationMethod,omitempty"`
+	VerificationHeader      **string  `json:"verificationHeader,omitempty"`
 }
 
 // Set returns a nullable update field carrying v.

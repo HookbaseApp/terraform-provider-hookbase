@@ -34,9 +34,15 @@ type Route struct {
 	CircuitFailureThreshold      *int            `json:"circuitFailureThreshold"`
 	// HoldOnCircuitOpen: deliveries wait while the route's circuit is open instead of failing
 	// (API 0134). Nil from an API that predates it, which behaved as true.
-	HoldOnCircuitOpen *bool  `json:"holdOnCircuitOpen"`
-	CreatedAt         string `json:"createdAt"`
-	UpdatedAt         string `json:"updatedAt"`
+	HoldOnCircuitOpen *bool `json:"holdOnCircuitOpen"`
+	// Mode is "live" or "shadow" (API 0153): read-only, the purpose of the route's destination. Kept
+	// as a string so a value added later reads back as sent; nil from an API that predates it.
+	Mode *string `json:"mode"`
+	// SampleRate is the share of matching events a shadow route copies, 0.0001 to 1 in steps of
+	// 0.0001. Null on a live route.
+	SampleRate *float64 `json:"sampleRate"`
+	CreatedAt  string   `json:"createdAt"`
+	UpdatedAt  string   `json:"updatedAt"`
 }
 
 // EmailList is a route's notifyEmails as GET answers it. The API stores the addresses as a JSON
@@ -95,6 +101,17 @@ func ParseEmailList(s string) EmailList {
 	return out
 }
 
+// TrimLikeJavaScript trims s the way JavaScript's String.prototype.trim does (see isJSTrimSpace),
+// for comparing a configured value with one the API stored after trimming it.
+func TrimLikeJavaScript(s string) string {
+	return strings.TrimFunc(s, isJSTrimSpace)
+}
+
+// TrimLeftLikeJavaScript trims the start of s the way JavaScript's String.prototype.trimStart does.
+func TrimLeftLikeJavaScript(s string) string {
+	return strings.TrimLeftFunc(s, isJSTrimSpace)
+}
+
 // isJSTrimSpace reports whether JavaScript's String.prototype.trim, which the API trims each entry
 // with, strips r: the ECMAScript WhiteSpace and LineTerminator code points. That is
 // unicode.IsSpace plus U+FEFF (the byte order mark), less U+0085 (NEL), which trim keeps.
@@ -128,13 +145,17 @@ type CreateRouteRequest struct {
 	CircuitProbeSuccessThreshold *int            `json:"circuitProbeSuccessThreshold,omitempty"`
 	CircuitFailureThreshold      *int            `json:"circuitFailureThreshold,omitempty"`
 	HoldOnCircuitOpen            *bool           `json:"holdOnCircuitOpen,omitempty"`
+	// SampleRate is for a route to a shadow destination only; the API answers 400
+	// SAMPLE_RATE_NOT_ALLOWED on a live route. Omitted, a shadow route copies every event (1).
+	SampleRate *float64 `json:"sampleRate,omitempty"`
 }
 
 // UpdateRouteRequest is the PATCH body; a nil field is left out and keeps the stored value. The
 // API clears filterId, transformId, schemaId and notifyEmails given "", filterConditions and
 // failoverDestinationIds given [] (FailoverDestinationIds is a pointer so [] can be sent), and
 // expectedResponse given null. The circuit_* settings are not taken here: see
-// UpdateRouteCircuitConfig.
+// UpdateRouteCircuitConfig. SampleRate omitted (or null) leaves a shadow route's rate unchanged; the
+// API has no way to reset it, and refuses it on a live route.
 type UpdateRouteRequest struct {
 	Name                   *string         `json:"name,omitempty"`
 	SourceID               *string         `json:"sourceId,omitempty"`
@@ -155,6 +176,7 @@ type UpdateRouteRequest struct {
 	FailoverAfterAttempts  *int            `json:"failoverAfterAttempts,omitempty"`
 	ExpectedResponse       json.RawMessage `json:"expectedResponse,omitempty"`
 	HoldOnCircuitOpen      *bool           `json:"holdOnCircuitOpen,omitempty"`
+	SampleRate             *float64        `json:"sampleRate,omitempty"`
 }
 
 // RouteCircuitConfig is the body of PATCH /routes/:id/circuit-config. The API needs the

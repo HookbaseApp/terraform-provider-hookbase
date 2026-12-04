@@ -74,6 +74,31 @@ output "whatsapp_verify_token" {
   value     = hookbase_source.whatsapp.verify_token
   sensitive = true
 }
+
+# Source checked by a static credential instead of a provider signature: each request must carry
+# the token in the X-Webhook-Token header. The credential is signing_secret; left unset, Hookbase
+# generates one. reject_invalid_signatures defaults to true for a source checked this way.
+resource "hookbase_source" "partner" {
+  name                = "partner-events"
+  slug                = "partner-events"
+  provider_type       = "custom"
+  verification_method = "header"
+  verification_header = "X-Webhook-Token"
+}
+
+output "partner_token" {
+  value     = hookbase_source.partner.signing_secret
+  sensitive = true
+}
+
+# Source checked by HTTP basic auth: signing_secret is username:password (or its base64).
+resource "hookbase_source" "legacy_crm" {
+  name                = "legacy-crm"
+  slug                = "legacy-crm"
+  provider_type       = "custom"
+  verification_method = "basic"
+  signing_secret      = var.legacy_crm_basic_auth
+}
 ```
 
 ## Connected sources
@@ -128,8 +153,10 @@ explicitly to change it.
 - `provider_type` (String) Webhook provider, which selects the signature scheme used to verify incoming requests. The value is the integration's provider id, as shown for each integration at https://www.hookbase.app/integrations (for example github, stripe or standard-webhooks). Omit for a source that accepts unsigned requests. The API validates the value, so an unsupported provider fails at apply with the API's error. Changing it updates the source in place; switching to a provider whose secret the vendor issues needs signing_secret set in the same change.
 - `rate_limit_per_minute` (Number) Rate limit per minute (1-100000). Requires paid plan.
 - `reject_invalid_signatures` (Boolean) Reject webhooks with invalid signatures. When not configured, the API's value is kept: false for a new source, true once the source is connected to its provider (see provider_connection). Removing it from configuration keeps the current value.
-- `signing_secret` (String, Sensitive) Webhook signing secret, or for public-key providers the vendor's public key. Whether to set it depends on the provider (see each integration at https://www.hookbase.app/integrations): for providers where Hookbase issues the secret (e.g. github, gitlab, bitbucket, typeform, or no provider) leave it unset and Hookbase generates one, which is stored in state at create so you can paste it into the vendor; for providers where the vendor issues the secret or public key (e.g. stripe, shopify, slack, standard-webhooks/svix, airtable, gitlab-signing-token, discord, sendgrid) copy it from the vendor — public keys and format-checked keys (standard-webhooks/svix, airtable, gitlab-signing-token) are rejected without it, and the rest are created with no secret (awaiting_signing_secret is true, events unverified) until it is set; asana and notion issue it only after the ingest URL is registered, so leave it unset at create (awaiting_signing_secret is true) and set it once received; wise, wise-sandbox and aws-sns verify against keys the vendor publishes, so it must be omitted (verifies_without_secret is true). Null in state when the source has no secret. Removing it from configuration leaves the stored secret unchanged.
+- `signing_secret` (String, Sensitive) Webhook signing secret, or for public-key providers the vendor's public key. Whether to set it depends on the provider (see each integration at https://www.hookbase.app/integrations): for providers where Hookbase issues the secret (e.g. github, gitlab, bitbucket, typeform, or no provider) leave it unset and Hookbase generates one, which is stored in state at create so you can paste it into the vendor; for providers where the vendor issues the secret or public key (e.g. stripe, shopify, slack, standard-webhooks/svix, airtable, gitlab-signing-token, discord, sendgrid) copy it from the vendor — public keys and format-checked keys (standard-webhooks/svix, airtable, gitlab-signing-token) are rejected without it, and the rest are created with no secret (awaiting_signing_secret is true, events unverified) until it is set; asana and notion issue it only after the ingest URL is registered, so leave it unset at create (awaiting_signing_secret is true) and set it once received; wise, wise-sandbox and aws-sns verify against keys the vendor publishes, so it must be omitted (verifies_without_secret is true). For a source with verification_method bearer, basic or header it is the credential the sender sends instead; see verification_method. The API stores a bearer token without a pasted "Bearer " prefix and a basic username:password as its base64, which shows no diff against the configured value. Null in state when the source has no secret. Removing it from configuration leaves the stored secret unchanged.
 - `transient_mode` (Boolean) Discard payloads after routing (HIPAA/GDPR compliance).
+- `verification_header` (String) The header a verification_method = "header" source reads its token from, for example X-Webhook-Token, and required with that method; not allowed with any other. The API refuses headers Hookbase stores with each event or that HTTP or Cloudflare set (such as content-type, user-agent, idempotency-key, or anything starting cf-, x-forwarded-, x-hookbase- or content-). Header names are not case-sensitive: the API stores the name lowercase, which shows no diff against the configured name. After an import there is no configured value to compare with, so a name written in another case shows a one-time update in the next plan, which changes nothing; write it lowercase to avoid it.
+- `verification_method` (String) How ingest checks a request: signature (the default) checks the provider's signature with signing_secret; bearer, basic and header instead check a static credential, which is signing_secret, for a sender that can't sign: bearer expects "Authorization: Bearer <signing_secret>", basic "Authorization: Basic <signing_secret>" (the base64 of username:password), and header the token in the header named by verification_header. The provider still decides event types and duplicate ids. Leave signing_secret unset at create and Hookbase generates the credential, or set it (16-1024 visible ASCII characters, at least 8 of them different; for basic, the password). Switching an existing source to bearer, basic or header needs signing_secret set in the same change (except between bearer and header, which keep the token), and switching back to signature needs the provider's secret, unless the provider takes none. Moving a source from signature to a header method turns reject_invalid_signatures on unless it is configured. wise, wise-sandbox and aws-sns can't use header auth, and a source connected to its provider can't change its method. When not set, the source keeps its current method (signature for a new source).
 - `verify_token` (String, Sensitive) Meta "Verify token" for WhatsApp sources (provider_type = "whatsapp" only; the API rejects it for any other provider). Copy it into Meta's webhook "Verify token" field. Generated by Hookbase if not set (8-256 visible ASCII characters when set). Null for providers without one.
 
 ### Read-Only

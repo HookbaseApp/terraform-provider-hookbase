@@ -59,3 +59,28 @@ output "whatsapp_verify_token" {
   value     = hookbase_source.whatsapp.verify_token
   sensitive = true
 }
+
+# Source checked by a static credential instead of a provider signature: each request must carry
+# the token in the X-Webhook-Token header. The credential is signing_secret; left unset, Hookbase
+# generates one. reject_invalid_signatures defaults to true for a source checked this way.
+resource "hookbase_source" "partner" {
+  name                = "partner-events"
+  slug                = "partner-events"
+  provider_type       = "custom"
+  verification_method = "header"
+  verification_header = "X-Webhook-Token"
+}
+
+output "partner_token" {
+  value     = hookbase_source.partner.signing_secret
+  sensitive = true
+}
+
+# Source checked by HTTP basic auth: signing_secret is username:password (or its base64).
+resource "hookbase_source" "legacy_crm" {
+  name                = "legacy-crm"
+  slug                = "legacy-crm"
+  provider_type       = "custom"
+  verification_method = "basic"
+  signing_secret      = var.legacy_crm_basic_auth
+}

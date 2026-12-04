@@ -29,6 +29,7 @@ type DestinationDataSourceModel struct {
 	// HasSigningSecret only: reading the secret takes the resource (or the reveal-secret endpoint),
 	// so that a lookup never puts it in state.
 	HasSigningSecret types.Bool   `tfsdk:"has_signing_secret"`
+	Purpose          types.String `tfsdk:"purpose"`
 	CreatedAt        types.String `tfsdk:"created_at"`
 	UpdatedAt        types.String `tfsdk:"updated_at"`
 }
@@ -57,6 +58,8 @@ func (d *DestinationDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 			"is_active":     schema.BoolAttribute{Computed: true},
 			"has_signing_secret": schema.BoolAttribute{Computed: true, Description: "Whether the destination signs its " +
 				"deliveries (true for http destinations). The secret itself is not exposed by the data source."},
+			"purpose": schema.StringAttribute{Computed: true, Description: "live, or shadow for a destination that " +
+				"receives sampled, PII-scrubbed copies of events and never a production delivery."},
 			"created_at": schema.StringAttribute{Computed: true},
 			"updated_at": schema.StringAttribute{Computed: true},
 		},
@@ -112,6 +115,7 @@ func (d *DestinationDataSource) Read(ctx context.Context, req datasource.ReadReq
 	config.UseStaticIP = types.BoolValue(dest.UseStaticIP)
 	config.IsActive = types.BoolValue(dest.IsActive)
 	config.HasSigningSecret = types.BoolValue(dest.HasSigningSecret)
+	config.Purpose = destinationPurposeToState(dest.Purpose)
 	config.CreatedAt = types.StringValue(dest.CreatedAt)
 	config.UpdatedAt = types.StringValue(dest.UpdatedAt)
 

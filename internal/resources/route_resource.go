@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/float64validator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/float64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -30,31 +32,33 @@ type RouteResource struct {
 }
 
 type RouteResourceModel struct {
-	ID                           types.String `tfsdk:"id"`
-	Name                         types.String `tfsdk:"name"`
-	SourceID                     types.String `tfsdk:"source_id"`
-	DestinationID                types.String `tfsdk:"destination_id"`
-	FilterID                     types.String `tfsdk:"filter_id"`
-	FilterConditions             types.String `tfsdk:"filter_conditions"`
-	FilterLogic                  types.String `tfsdk:"filter_logic"`
-	TransformID                  types.String `tfsdk:"transform_id"`
-	SchemaID                     types.String `tfsdk:"schema_id"`
-	Priority                     types.Int64  `tfsdk:"priority"`
-	IsActive                     types.Bool   `tfsdk:"is_active"`
-	NotifyOnFailure              types.Bool   `tfsdk:"notify_on_failure"`
-	NotifyOnSuccess              types.Bool   `tfsdk:"notify_on_success"`
-	NotifyOnRecovery             types.Bool   `tfsdk:"notify_on_recovery"`
-	NotifyEmails                 types.String `tfsdk:"notify_emails"`
-	FailureThreshold             types.Int64  `tfsdk:"failure_threshold"`
-	FailoverDestinationIds       types.List   `tfsdk:"failover_destination_ids"`
-	FailoverAfterAttempts        types.Int64  `tfsdk:"failover_after_attempts"`
-	ExpectedResponse             types.String `tfsdk:"expected_response"`
-	CircuitCooldownSeconds       types.Int64  `tfsdk:"circuit_cooldown_seconds"`
-	CircuitProbeSuccessThreshold types.Int64  `tfsdk:"circuit_probe_success_threshold"`
-	CircuitFailureThreshold      types.Int64  `tfsdk:"circuit_failure_threshold"`
-	HoldOnCircuitOpen            types.Bool   `tfsdk:"hold_on_circuit_open"`
-	CreatedAt                    types.String `tfsdk:"created_at"`
-	UpdatedAt                    types.String `tfsdk:"updated_at"`
+	ID                           types.String  `tfsdk:"id"`
+	Name                         types.String  `tfsdk:"name"`
+	SourceID                     types.String  `tfsdk:"source_id"`
+	DestinationID                types.String  `tfsdk:"destination_id"`
+	FilterID                     types.String  `tfsdk:"filter_id"`
+	FilterConditions             types.String  `tfsdk:"filter_conditions"`
+	FilterLogic                  types.String  `tfsdk:"filter_logic"`
+	TransformID                  types.String  `tfsdk:"transform_id"`
+	SchemaID                     types.String  `tfsdk:"schema_id"`
+	Priority                     types.Int64   `tfsdk:"priority"`
+	IsActive                     types.Bool    `tfsdk:"is_active"`
+	NotifyOnFailure              types.Bool    `tfsdk:"notify_on_failure"`
+	NotifyOnSuccess              types.Bool    `tfsdk:"notify_on_success"`
+	NotifyOnRecovery             types.Bool    `tfsdk:"notify_on_recovery"`
+	NotifyEmails                 types.String  `tfsdk:"notify_emails"`
+	FailureThreshold             types.Int64   `tfsdk:"failure_threshold"`
+	FailoverDestinationIds       types.List    `tfsdk:"failover_destination_ids"`
+	FailoverAfterAttempts        types.Int64   `tfsdk:"failover_after_attempts"`
+	ExpectedResponse             types.String  `tfsdk:"expected_response"`
+	CircuitCooldownSeconds       types.Int64   `tfsdk:"circuit_cooldown_seconds"`
+	CircuitProbeSuccessThreshold types.Int64   `tfsdk:"circuit_probe_success_threshold"`
+	CircuitFailureThreshold      types.Int64   `tfsdk:"circuit_failure_threshold"`
+	HoldOnCircuitOpen            types.Bool    `tfsdk:"hold_on_circuit_open"`
+	SampleRate                   types.Float64 `tfsdk:"sample_rate"`
+	Mode                         types.String  `tfsdk:"mode"`
+	CreatedAt                    types.String  `tfsdk:"created_at"`
+	UpdatedAt                    types.String  `tfsdk:"updated_at"`
 }
 
 func NewRouteResource() resource.Resource {
@@ -216,6 +220,35 @@ func (r *RouteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					boolplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"sample_rate": schema.Float64Attribute{
+				Description: "For a route to a shadow destination (see hookbase_destination's purpose): the " +
+					"share of the events the route matches that are copied to it, from 0.0001 to 1 (every " +
+					"event), in steps of 0.0001. The same events are picked each time for a given route, so " +
+					"raising the rate adds events without dropping any. When not set, a new shadow route " +
+					"copies every event (1) and an existing one keeps its current rate, so a rate changed " +
+					"outside Terraform is left alone. The API refuses it on a live route, where it reads " +
+					"back null.",
+				Optional: true,
+				Computed: true,
+				Validators: []validator.Float64{
+					float64validator.Between(minSampleRate, 1),
+				},
+				PlanModifiers: []planmodifier.Float64{
+					float64planmodifier.UseStateForUnknown(),
+				},
+			},
+			"mode": schema.StringAttribute{
+				Description: "live, or shadow for a route to a shadow destination, which copies sampled, " +
+					"PII-scrubbed events there instead of delivering them. It is the destination's purpose. A " +
+					"route can't move between a live and a shadow destination: the API refuses a " +
+					"destination_id change that would (409 ROUTE_PURPOSE_CONFLICT), so replace the route " +
+					"instead. A shadow route can't have failover destinations, and a live route can't fail " +
+					"over to a shadow destination.",
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
 			"created_at": schema.StringAttribute{
 				Description: "Creation timestamp.",
 				Computed:    true,
@@ -307,6 +340,8 @@ func (r *RouteResource) Create(ctx context.Context, req resource.CreateRequest, 
 	createReq.CircuitFailureThreshold = knownInt(plan.CircuitFailureThreshold)
 	// Sent only when configured; otherwise the API's default applies and is read back.
 	createReq.HoldOnCircuitOpen = configuredBool(ctx, req.Config, path.Root("hold_on_circuit_open"), &resp.Diagnostics)
+	// Likewise: a shadow route created without one copies every event, and a live route takes none.
+	createReq.SampleRate = configuredFloat64(ctx, req.Config, path.Root("sample_rate"), &resp.Diagnostics)
 
 	resp.Diagnostics.Append(stringListToSlice(ctx, plan.FailoverDestinationIds, &createReq.FailoverDestinationIds)...)
 	if resp.Diagnostics.HasError() {
@@ -364,6 +399,7 @@ func (r *RouteResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	resp.Diagnostics.Append(diags...)
 	// Sent only when configured, so a value changed outside Terraform is kept.
 	updateReq.HoldOnCircuitOpen = configuredBool(ctx, req.Config, path.Root("hold_on_circuit_open"), &resp.Diagnostics)
+	updateReq.SampleRate = configuredFloat64(ctx, req.Config, path.Root("sample_rate"), &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -390,18 +426,25 @@ func (r *RouteResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
-	plannedHold := plan.HoldOnCircuitOpen
+	plannedHold, plannedRate, plannedMode := plan.HoldOnCircuitOpen, plan.SampleRate, plan.Mode
 	mapRouteToState(ctx, route, &plan, &resp.Diagnostics)
 	// A known planned value must be the applied one. It is null when the state predates the
-	// attribute and was not refreshed; the next refresh fills it in.
+	// attribute and was not refreshed; the next refresh fills it in. (A configured sample_rate was
+	// sent, so the API's rounds to it, and mode can't change.)
 	if !plannedHold.IsUnknown() {
 		plan.HoldOnCircuitOpen = plannedHold
+	}
+	if !plannedRate.IsUnknown() {
+		plan.SampleRate = plannedRate
+	}
+	if !plannedMode.IsUnknown() {
+		plan.Mode = plannedMode
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// buildUpdateRouteRequest builds the PATCH body, apart from hold_on_circuit_open, which Update adds
-// from configuration. Settings with a default (priority, the notify flags, thresholds) are always
+// buildUpdateRouteRequest builds the PATCH body, apart from hold_on_circuit_open and sample_rate,
+// which Update adds from configuration. Settings with a default (priority, the notify flags, thresholds) are always
 // sent. Optional ones are sent when they changed, with the API's clear value when removed from
 // configuration. The wiring fields (source_id, destination_id, transform_id,
 // failover_destination_ids) are sent only when they changed: the API checks the events:send
@@ -571,6 +614,8 @@ func mapRouteToState(ctx context.Context, route *client.Route, state *RouteResou
 
 	state.FailoverDestinationIds = listToState(ctx, route.FailoverDestinationIds, state.FailoverDestinationIds, diags)
 	state.HoldOnCircuitOpen = types.BoolValue(route.HoldOnCircuitOpen == nil || *route.HoldOnCircuitOpen)
+	state.Mode = routeModeToState(route.Mode)
+	state.SampleRate = sampleRateToState(state.SampleRate, route.SampleRate)
 
 	if route.CreatedAt != "" {
 		state.CreatedAt = types.StringValue(route.CreatedAt)
