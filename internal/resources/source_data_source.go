@@ -23,6 +23,8 @@ type SourceDataSourceModel struct {
 	ProviderType            types.String `tfsdk:"provider_type"`
 	CatalogProvider         types.String `tfsdk:"catalog_provider"`
 	Description             types.String `tfsdk:"description"`
+	VerificationMethod      types.String `tfsdk:"verification_method"`
+	VerificationHeader      types.String `tfsdk:"verification_header"`
 	HasSigningSecret        types.Bool   `tfsdk:"has_signing_secret"`
 	VerifiesWithoutSecret   types.Bool   `tfsdk:"verifies_without_secret"`
 	AwaitingSigningSecret   types.Bool   `tfsdk:"awaiting_signing_secret"`
@@ -59,6 +61,8 @@ func (d *SourceDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 			"provider_type":             schema.StringAttribute{Computed: true},
 			"catalog_provider":          schema.StringAttribute{Computed: true, Description: "The id of the provider-catalog entry the source was made from (such as github), or null."},
 			"description":               schema.StringAttribute{Computed: true},
+			"verification_method":       schema.StringAttribute{Computed: true, Description: "How ingest checks a request: signature (the provider's), or a static credential with bearer, basic or header."},
+			"verification_header":       schema.StringAttribute{Computed: true, Description: "The header (lowercase) a verification_method = \"header\" source reads its token from, or null."},
 			"has_signing_secret":        schema.BoolAttribute{Computed: true, Description: "Whether a signing secret is stored for this source."},
 			"verifies_without_secret":   schema.BoolAttribute{Computed: true, Description: "True when the provider signs with a key it publishes (wise, wise-sandbox, aws-sns), so no signing secret is stored or needed."},
 			"awaiting_signing_secret":   schema.BoolAttribute{Computed: true, Description: "True when no secret is set and only the vendor can issue one (e.g. stripe before it is pasted, or asana/notion until the ingest URL is registered); events are accepted unverified until it is set."},
@@ -126,6 +130,8 @@ func mapSourceToDataSourceState(ctx context.Context, source *client.Source, stat
 	state.ProviderType = stringPtrToValue(source.Provider)
 	state.CatalogProvider = stringPtrToValue(source.CatalogProvider)
 	state.Description = stringPtrToValue(source.Description)
+	state.VerificationMethod = verificationMethodToState(source.VerificationMethod)
+	state.VerificationHeader = stringPtrToValue(nonEmpty(source.VerificationHeader))
 	state.HasSigningSecret = types.BoolValue(source.HasSigningSecret)
 	state.VerifiesWithoutSecret = types.BoolValue(source.VerifiesWithoutSecret)
 	state.AwaitingSigningSecret = types.BoolValue(source.AwaitingSigningSecret)

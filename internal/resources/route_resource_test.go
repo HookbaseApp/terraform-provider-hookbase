@@ -113,6 +113,8 @@ func newRoutePlan() RouteResourceModel {
 		CircuitProbeSuccessThreshold: types.Int64Unknown(),
 		CircuitFailureThreshold:      types.Int64Unknown(),
 		HoldOnCircuitOpen:            types.BoolUnknown(),
+		SampleRate:                   types.Float64Unknown(),
+		Mode:                         types.StringUnknown(),
 		CreatedAt:                    types.StringUnknown(),
 		UpdatedAt:                    types.StringUnknown(),
 	}

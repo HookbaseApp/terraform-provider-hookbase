@@ -28,6 +28,7 @@ Look up an existing Hookbase destination by ID or slug.
 - `is_active` (Boolean)
 - `method` (String)
 - `name` (String)
+- `purpose` (String) live, or shadow for a destination that receives sampled, PII-scrubbed copies of events and never a production delivery.
 - `timeout_ms` (Number)
 - `type` (String)
 - `updated_at` (String)

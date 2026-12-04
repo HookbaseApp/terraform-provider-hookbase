@@ -26,8 +26,10 @@ Look up an existing Hookbase route by ID.
 - `filter_id` (String)
 - `hold_on_circuit_open` (Boolean) Whether the route holds deliveries while its circuit is open instead of dead-lettering them.
 - `is_active` (Boolean)
+- `mode` (String) live, or shadow for a route to a shadow destination (the destination's purpose).
 - `name` (String)
 - `priority` (Number)
+- `sample_rate` (Number) The share of matching events a shadow route copies, from 0.0001 to 1. Null on a live route.
 - `schema_id` (String)
 - `source_id` (String)
 - `transform_id` (String)

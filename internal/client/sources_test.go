@@ -334,3 +334,52 @@ func TestSourceDecodesStatusFlags(t *testing.T) {
 		t.Errorf("VerifyToken = %v", src.VerifyToken)
 	}
 }
+
+func TestSourceDecodesHeaderAuth(t *testing.T) {
+	var src Source
+	if err := json.Unmarshal([]byte(`{"id":"s","verificationMethod":"header","verificationHeader":"x-webhook-token"}`), &src); err != nil {
+		t.Fatal(err)
+	}
+	if src.VerificationMethod == nil || *src.VerificationMethod != "header" ||
+		src.VerificationHeader == nil || *src.VerificationHeader != "x-webhook-token" {
+		t.Errorf("decoded method=%v header=%v", src.VerificationMethod, src.VerificationHeader)
+	}
+
+	// An open set: a method added to the API later decodes as sent instead of failing.
+	src = Source{}
+	if err := json.Unmarshal([]byte(`{"id":"s","verificationMethod":"mtls","verificationHeader":null}`), &src); err != nil {
+		t.Fatalf("unknown method: %v", err)
+	}
+	if src.VerificationMethod == nil || *src.VerificationMethod != "mtls" || src.VerificationHeader != nil {
+		t.Errorf("decoded method=%v header=%v", src.VerificationMethod, src.VerificationHeader)
+	}
+
+	// An API that predates header auth sends neither.
+	src = Source{}
+	_ = json.Unmarshal([]byte(`{"id":"s"}`), &src)
+	if src.VerificationMethod != nil || src.VerificationHeader != nil {
+		t.Errorf("decoded method=%v header=%v, want nil", src.VerificationMethod, src.VerificationHeader)
+	}
+}
+
+func TestSourceRequestsHeaderAuth(t *testing.T) {
+	method, header := "header", "X-Webhook-Token"
+	b, _ := json.Marshal(CreateSourceRequest{Name: "n", Slug: "s", VerificationMethod: &method, VerificationHeader: &header})
+	if want := `{"name":"n","slug":"s","verificationMethod":"header","verificationHeader":"X-Webhook-Token"}`; string(b) != want {
+		t.Errorf("create body = %s, want %s", b, want)
+	}
+	b, _ = json.Marshal(CreateSourceRequest{Name: "n", Slug: "s"})
+	if want := `{"name":"n","slug":"s"}`; string(b) != want {
+		t.Errorf("create body without header auth = %s, want %s", b, want)
+	}
+
+	bearer := "bearer"
+	b, _ = json.Marshal(UpdateSourceRequest{VerificationMethod: &bearer, VerificationHeader: Null[string]()})
+	if want := `{"verificationMethod":"bearer","verificationHeader":null}`; string(b) != want {
+		t.Errorf("update body = %s, want %s", b, want)
+	}
+	b, _ = json.Marshal(UpdateSourceRequest{VerificationHeader: Set("X-Token")})
+	if want := `{"verificationHeader":"X-Token"}`; string(b) != want {
+		t.Errorf("update body = %s, want %s", b, want)
+	}
+}

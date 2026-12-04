@@ -47,9 +47,10 @@ var connectionProviderNames = map[string]string{
 }
 
 var (
-	_ resource.Resource                = &SourceResource{}
-	_ resource.ResourceWithImportState = &SourceResource{}
-	_ resource.ResourceWithModifyPlan  = &SourceResource{}
+	_ resource.Resource                   = &SourceResource{}
+	_ resource.ResourceWithImportState    = &SourceResource{}
+	_ resource.ResourceWithModifyPlan     = &SourceResource{}
+	_ resource.ResourceWithValidateConfig = &SourceResource{}
 )
 
 type SourceResource struct {
@@ -65,6 +66,8 @@ type SourceResourceModel struct {
 	Description             types.String `tfsdk:"description"`
 	SigningSecret           types.String `tfsdk:"signing_secret"`
 	VerifyToken             types.String `tfsdk:"verify_token"`
+	VerificationMethod      types.String `tfsdk:"verification_method"`
+	VerificationHeader      types.String `tfsdk:"verification_header"`
 	HasSigningSecret        types.Bool   `tfsdk:"has_signing_secret"`
 	VerifiesWithoutSecret   types.Bool   `tfsdk:"verifies_without_secret"`
 	AwaitingSigningSecret   types.Bool   `tfsdk:"awaiting_signing_secret"`
@@ -152,6 +155,45 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Description: "Source description.",
 				Optional:    true,
 			},
+			"verification_method": schema.StringAttribute{
+				Description: "How ingest checks a request: signature (the default) checks the provider's " +
+					"signature with signing_secret; bearer, basic and header instead check a static credential, " +
+					"which is signing_secret, for a sender that can't sign: bearer expects " +
+					"\"Authorization: Bearer <signing_secret>\", basic \"Authorization: Basic <signing_secret>\" " +
+					"(the base64 of username:password), and header the token in the header named by " +
+					"verification_header. The provider still decides event types and duplicate ids. Leave " +
+					"signing_secret unset at create and Hookbase generates the credential, or set it (16-1024 " +
+					"visible ASCII characters, at least 8 of them different; for basic, the password). " +
+					"Switching an existing source to bearer, basic or header needs signing_secret set in the " +
+					"same change (except between bearer and header, which keep the token), and switching back " +
+					"to signature needs the provider's secret, unless the provider takes none. Moving a source " +
+					"from signature to a header method turns reject_invalid_signatures on unless it is " +
+					"configured. wise, wise-sandbox and aws-sns can't use header auth, and a source connected " +
+					"to its provider can't change its method. When not set, the source keeps its current " +
+					"method (signature for a new source).",
+				Optional: true,
+				Computed: true,
+				Validators: []validator.String{
+					stringvalidator.OneOf(verificationMethods...),
+				},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"verification_header": schema.StringAttribute{
+				Description: "The header a verification_method = \"header\" source reads its token from, for " +
+					"example X-Webhook-Token, and required with that method; not allowed with any other. The " +
+					"API refuses headers Hookbase stores with each event or that HTTP or Cloudflare set (such " +
+					"as content-type, user-agent, idempotency-key, or anything starting cf-, x-forwarded-, " +
+					"x-hookbase- or content-). Header names are not case-sensitive: the API stores the name " +
+					"lowercase, which shows no diff against the configured name. After an import there is no " +
+					"configured value to compare with, so a name written in another case shows a one-time " +
+					"update in the next plan, which changes nothing; write it lowercase to avoid it.",
+				Optional: true,
+				Validators: []validator.String{
+					stringvalidator.LengthBetween(1, maxVerificationHeaderLength),
+				},
+			},
 			"signing_secret": schema.StringAttribute{
 				Description: "Webhook signing secret, or for public-key providers the vendor's public key. " +
 					"Whether to set it depends on the provider (see each integration at " +
@@ -168,6 +210,10 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 					"create (awaiting_signing_secret is true) and set it once received; " +
 					"wise, wise-sandbox and aws-sns verify against keys the vendor publishes, so it must be " +
 					"omitted (verifies_without_secret is true). " +
+					"For a source with verification_method bearer, basic or header it is the credential the " +
+					"sender sends instead; see verification_method. The API stores a bearer token without a " +
+					"pasted \"Bearer \" prefix and a basic username:password as its base64, which shows no " +
+					"diff against the configured value. " +
 					"Null in state when the source has no secret. Removing it from configuration leaves the " +
 					"stored secret unchanged.",
 				Optional:  true,
@@ -448,12 +494,17 @@ func (r *SourceResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 
 	plannedSecret, plannedToken, plannedCatalog := plan.SigningSecret, plan.VerifyToken, plan.CatalogProvider
+	plannedMethod := plan.VerificationMethod
 	mapSourceToState(ctx, source, &plan, &resp.Diagnostics)
 	// An update never changes catalog_provider, so a known planned value (the prior state's) stands.
 	// It is null when the state predates the attribute and was not refreshed (-refresh=false after
-	// upgrading); the next refresh fills it in.
+	// upgrading); the next refresh fills it in. The same goes for verification_method, which is the
+	// configured one when it was sent.
 	if !plannedCatalog.IsUnknown() {
 		plan.CatalogProvider = plannedCatalog
+	}
+	if !plannedMethod.IsUnknown() {
+		plan.VerificationMethod = plannedMethod
 	}
 
 	// A credential that was sent is stored as sent. One that wasn't keeps its planned value when
@@ -480,12 +531,36 @@ func (r *SourceResource) Update(ctx context.Context, req resource.UpdateRequest,
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
+// ValidateConfig checks at plan time what the API would refuse about verification_header at apply:
+// verification_method = "header" needs it, and no other method takes one.
+func (r *SourceResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var method, header types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("verification_method"), &method)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("verification_header"), &header)...)
+	if resp.Diagnostics.HasError() || method.IsUnknown() || header.IsUnknown() {
+		return
+	}
+	switch {
+	case !method.IsNull() && method.ValueString() == "header" && header.IsNull():
+		resp.Diagnostics.AddAttributeError(path.Root("verification_header"), "Missing verification_header",
+			"verification_method \"header\" needs verification_header: the header the sender puts the token "+
+				"in, for example X-Webhook-Token.")
+	case !header.IsNull() && (method.IsNull() || method.ValueString() != "header"):
+		resp.Diagnostics.AddAttributeError(path.Root("verification_header"), "Unexpected verification_header",
+			"verification_header only applies to a source with verification_method = \"header\". Set "+
+				"verification_method = \"header\", or remove verification_header.")
+	}
+}
+
 // ModifyPlan marks the values a provider_type change can alter server-side as unknown, so the
 // plan doesn't promise the prior state for them: the API clears the secret when switching to a
 // provider that takes none (or issues it after registration), generates a verify token when
-// switching to WhatsApp, and derives the three status flags from provider and secret. On a
-// connected source it also fails the plan for a change the connection doesn't allow
-// (checkConnectedSettings).
+// switching to WhatsApp, and derives the three status flags from provider and secret. A
+// verification_method change does the same to the secret and the flags (the API keeps a bearer or
+// header token when moving between those two, and clears the secret when moving back to the
+// signature of a provider that takes none), and moving from the signature to a header method turns
+// signature rejection on unless the update sets it. On a connected source it also fails the plan
+// for a change the connection doesn't allow (checkConnectedSettings).
 func (r *SourceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	// Create or destroy: nothing in state to carry over.
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
@@ -500,25 +575,39 @@ func (r *SourceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 	}
 
 	var configSecret, configToken types.String
+	var configReject types.Bool
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("signing_secret"), &configSecret)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("verify_token"), &configToken)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("reject_invalid_signatures"), &configReject)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	providerChanged := !plan.ProviderType.Equal(state.ProviderType)
-	if providerChanged {
-		if configSecret.IsNull() {
-			plan.SigningSecret = types.StringUnknown()
-		}
-		if configToken.IsNull() {
-			plan.VerifyToken = types.StringUnknown()
-		}
+	methodChanged := verificationMethodChanged(plan, state)
+	planHeaderAuth := !plan.VerificationMethod.IsUnknown() && isHeaderAuthMethod(verificationMethodOf(plan.VerificationMethod))
+	if credentialRechecked(plan, state) && configSecret.IsNull() {
+		plan.SigningSecret = types.StringUnknown()
 	}
-	if providerChanged || !plan.SigningSecret.Equal(state.SigningSecret) {
+	if providerChanged && configToken.IsNull() {
+		plan.VerifyToken = types.StringUnknown()
+	}
+	if providerChanged || methodChanged || !plan.SigningSecret.Equal(state.SigningSecret) {
 		plan.HasSigningSecret = types.BoolUnknown()
 		plan.VerifiesWithoutSecret = types.BoolUnknown()
 		plan.AwaitingSigningSecret = types.BoolUnknown()
+	}
+	// From the signature into header auth, the API turns rejection on unless the update sets it, so
+	// an unconfigured value is left out of the update and read back.
+	if methodChanged && planHeaderAuth && !isHeaderAuthMethod(verificationMethodOf(state.VerificationMethod)) && configReject.IsNull() {
+		plan.RejectInvalidSignatures = types.BoolUnknown()
+	}
+	// A "header" source kept from state (verification_method unset) still needs its header.
+	if !plan.VerificationMethod.IsUnknown() && verificationMethodOf(plan.VerificationMethod) == "header" &&
+		plan.VerificationHeader.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("verification_header"), "Missing verification_header",
+			"This source uses verification_method \"header\", which needs verification_header: the header the "+
+				"sender puts the token in. Set verification_header, or set verification_method to another method.")
 	}
 
 	checkConnectedSettings(plan, state, configSecret, &resp.Diagnostics)
@@ -584,17 +673,54 @@ func checkConnectedSettings(plan, state SourceResourceModel, configSecret types.
 		conflict("dedup_custom_header", "duplicate detection without a custom header",
 			"Remove dedup_custom_header from the configuration.")
 	}
+	if verificationMethodChanged(plan, state) && !plan.VerificationMethod.IsUnknown() {
+		conflict("verification_method", "the verification method",
+			fmt.Sprintf("Remove verification_method from the configuration, or set it to %q.", verificationMethodOf(state.VerificationMethod)))
+	}
+	if v := knownString(plan.VerificationHeader); v != nil && *v != "" && !plan.VerificationHeader.Equal(state.VerificationHeader) {
+		conflict("verification_header", "the verification header", "Remove verification_header from the configuration.")
+	}
+}
+
+// credentialRechecked reports whether the API re-checks, and may replace or clear, the source's
+// secret in this update: on a verification_method change, and on a provider_type change of a
+// source checked by its provider's signature (a header-auth credential doesn't depend on the
+// provider).
+func credentialRechecked(plan, state SourceResourceModel) bool {
+	if verificationMethodChanged(plan, state) {
+		return true
+	}
+	return !plan.ProviderType.Equal(state.ProviderType) && !isHeaderAuthMethod(verificationMethodOf(plan.VerificationMethod))
+}
+
+// verificationMethodChanged reports whether the plan may change the source's verification method:
+// it is unknown, or names another method than state. A null state (one that predates the
+// attribute) is the signature.
+func verificationMethodChanged(plan, state SourceResourceModel) bool {
+	if plan.VerificationMethod.IsUnknown() {
+		return true
+	}
+	return verificationMethodOf(plan.VerificationMethod) != verificationMethodOf(state.VerificationMethod)
 }
 
 // readSigningSecret returns the source's secret for state. A source with no secret (built-in
 // providers, asana/notion before the vendor issues one, an import of either) is null — never "".
-// When the reveal call fails, prior is kept rather than guessing.
+// When the reveal call fails, prior is kept rather than guessing. A header-auth credential is
+// stored normalized ("Bearer abc" as "abc", "user:pass" as its base64), so prior is also kept when
+// it is what the API would store as the revealed value.
 func (r *SourceResource) readSigningSecret(ctx context.Context, source *client.Source, prior types.String) types.String {
 	if !source.HasSigningSecret {
 		return types.StringNull()
 	}
 	secret, err := r.client.RevealSourceSecret(ctx, source.ID)
 	if err != nil || secret == "" {
+		return prior
+	}
+	method := "signature"
+	if source.VerificationMethod != nil {
+		method = *source.VerificationMethod
+	}
+	if !prior.IsNull() && !prior.IsUnknown() && storedSecretMatches(method, prior.ValueString(), secret) {
 		return prior
 	}
 	return types.StringValue(secret)
@@ -649,6 +775,8 @@ func buildCreateSourceRequest(ctx context.Context, plan SourceResourceModel) (cl
 	createReq.TransientMode = knownBool(plan.TransientMode)
 	createReq.RateLimitPerMinute = knownInt(plan.RateLimitPerMinute)
 	createReq.DedupWindowHours = knownInt(plan.DedupWindowHours)
+	createReq.VerificationMethod = knownString(plan.VerificationMethod)
+	createReq.VerificationHeader = knownString(plan.VerificationHeader)
 
 	diags.Append(stringListToSlice(ctx, plan.IPAllowlist, &createReq.IPAllowlist)...)
 	diags.Append(stringListToSlice(ctx, plan.IPDenylist, &createReq.IPDenylist)...)
@@ -663,7 +791,10 @@ func buildCreateSourceRequest(ctx context.Context, plan SourceResourceModel) (cl
 // provider, signingSecret and verifyToken are sent only when they change, because the API acts on
 // their mere presence: a null provider wipes the secret and the reject flag, and switching
 // provider re-validates (or clears) the secret. When the provider changes, a configured secret or
-// token is re-sent so it survives — and is checked against — the new provider.
+// token is re-sent so it survives — and is checked against — the new provider. verificationMethod
+// and verificationHeader are sent only when they change too (a connected source refuses any
+// verificationHeader), with null for a header removed from configuration; a configured secret is
+// re-sent with a method change, which needs the credential in the same update.
 func buildUpdateSourceRequest(ctx context.Context, plan, state SourceResourceModel) (client.UpdateSourceRequest, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	updateReq := client.UpdateSourceRequest{
@@ -684,7 +815,13 @@ func buildUpdateSourceRequest(ctx context.Context, plan, state SourceResourceMod
 	if providerChanged && !plan.ProviderType.IsUnknown() {
 		updateReq.Provider = nullableString(plan.ProviderType)
 	}
-	if v := knownString(plan.SigningSecret); v != nil && (providerChanged || !plan.SigningSecret.Equal(state.SigningSecret)) {
+	if verificationMethodChanged(plan, state) {
+		updateReq.VerificationMethod = knownString(plan.VerificationMethod)
+	}
+	if !plan.VerificationHeader.Equal(state.VerificationHeader) {
+		updateReq.VerificationHeader = nullableString(plan.VerificationHeader)
+	}
+	if v := knownString(plan.SigningSecret); v != nil && (credentialRechecked(plan, state) || !plan.SigningSecret.Equal(state.SigningSecret)) {
 		updateReq.SigningSecret = v
 	}
 	if v := knownString(plan.VerifyToken); v != nil && (providerChanged || !plan.VerifyToken.Equal(state.VerifyToken)) {
@@ -726,6 +863,8 @@ func mapSourceToState(ctx context.Context, source *client.Source, state *SourceR
 	state.ProviderType = stringPtrToValue(source.Provider)
 	state.CatalogProvider = stringPtrToValue(source.CatalogProvider)
 	state.Description = stringPtrToValue(source.Description)
+	state.VerificationMethod = verificationMethodToState(source.VerificationMethod)
+	state.VerificationHeader = verificationHeaderToState(state.VerificationHeader, source.VerificationHeader)
 	state.HasSigningSecret = types.BoolValue(source.HasSigningSecret)
 	state.VerifiesWithoutSecret = types.BoolValue(source.VerifiesWithoutSecret)
 	state.AwaitingSigningSecret = types.BoolValue(source.AwaitingSigningSecret)

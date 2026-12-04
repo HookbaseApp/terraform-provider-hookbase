@@ -2,7 +2,9 @@ package resources_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -838,6 +840,221 @@ data "hookbase_source" "test" {
 					resource.TestCheckResourceAttr(ds, "name", "tf-acc-src-cat-renamed"),
 					resource.TestCheckResourceAttr(ds, "catalog_provider", "github"),
 				),
+			},
+		},
+	})
+}
+
+// --- 0.9.0: shadow traffic and source header auth ---
+
+// testAccAPIClient talks to the same API the provider does: HOOKBASE_API_URL, or the provider's
+// default.
+func testAccAPIClient() *client.Client {
+	apiURL := os.Getenv("HOOKBASE_API_URL")
+	if apiURL == "" {
+		apiURL = "https://api.hookbase.app"
+	}
+	return client.New(apiURL, os.Getenv("HOOKBASE_ORG_ID"), os.Getenv("HOOKBASE_API_KEY"))
+}
+
+// testAccPreCheckShadowPlan skips the test when the organization's plan has no shadow traffic
+// (Pro and Business): it creates a shadow destination and deletes it again, and a 403 skips.
+func testAccPreCheckShadowPlan(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	c := testAccAPIClient()
+	shadow := "shadow"
+	dest, err := c.CreateDestination(ctx, client.CreateDestinationRequest{
+		Name:    "tf-acc-shadow-probe",
+		Slug:    fmt.Sprintf("tf-acc-shadow-probe-%d", acctest.RandInt()),
+		URL:     "https://shadow-sdk-test.invalid/hook",
+		Purpose: &shadow,
+	})
+	var se *client.StatusError
+	if errors.As(err, &se) && se.StatusCode == http.StatusForbidden {
+		t.Skipf("the organization's plan has no shadow traffic: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("probing for shadow traffic: %v", err)
+	}
+	if err := c.DeleteDestination(ctx, dest.ID); err != nil {
+		t.Fatalf("deleting the shadow probe destination: %v", err)
+	}
+}
+
+// testAccShadowConfig is a source, a live and a shadow destination, a live route and a shadow
+// route whose body is shadowRouteBody, and data sources for the shadow pair.
+func testAccShadowConfig(rnd int, shadowRouteBody string) string {
+	return testAccProviderConfig + fmt.Sprintf(`
+resource "hookbase_source" "test" {
+  name          = "tf-acc-shadow-source"
+  slug          = "tf-acc-shd-src-%[1]d"
+  provider_type = "custom"
+}
+
+resource "hookbase_destination" "live" {
+  name = "tf-acc-shadow-live"
+  slug = "tf-acc-shd-live-%[1]d"
+  url  = "https://httpbin.org/post"
+}
+
+resource "hookbase_destination" "shadow" {
+  name    = "tf-acc-shadow-dest"
+  slug    = "tf-acc-shd-dest-%[1]d"
+  url     = "https://shadow-sdk-test.invalid/hook"
+  purpose = "shadow"
+}
+
+resource "hookbase_route" "live" {
+  name           = "tf-acc-shadow-live-route"
+  source_id      = hookbase_source.test.id
+  destination_id = hookbase_destination.live.id
+}
+
+resource "hookbase_route" "shadow" {
+  source_id      = hookbase_source.test.id
+  destination_id = hookbase_destination.shadow.id
+%[2]s
+}
+
+data "hookbase_destination" "shadow" {
+  id = hookbase_destination.shadow.id
+}
+
+data "hookbase_route" "shadow" {
+  id = hookbase_route.shadow.id
+}
+`, rnd, shadowRouteBody)
+}
+
+// A shadow destination and route: purpose is sent at create, the route reads back mode shadow and
+// its sample_rate, an unset sample_rate keeps the route's rate, and a rate finer than the API's
+// basis point keeps its configured value. A live route reads back mode live and no rate.
+func TestAccShadowTraffic(t *testing.T) {
+	rnd := acctest.RandInt()
+	const dest, route, liveRoute = "hookbase_destination.shadow", "hookbase_route.shadow", "hookbase_route.live"
+	const dsDest, dsRoute = "data.hookbase_destination.shadow", "data.hookbase_route.shadow"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheckShadowPlan(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccShadowConfig(rnd, `
+  name        = "tf-acc-shadow-route"
+  sample_rate = 0.25`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(dest, "purpose", "shadow"),
+					resource.TestCheckResourceAttr(dsDest, "purpose", "shadow"),
+					resource.TestCheckResourceAttr("hookbase_destination.live", "purpose", "live"),
+					resource.TestCheckResourceAttr(route, "mode", "shadow"),
+					resource.TestCheckResourceAttr(route, "sample_rate", "0.25"),
+					resource.TestCheckResourceAttr(dsRoute, "mode", "shadow"),
+					resource.TestCheckResourceAttr(dsRoute, "sample_rate", "0.25"),
+					resource.TestCheckResourceAttr(liveRoute, "mode", "live"),
+					resource.TestCheckNoResourceAttr(liveRoute, "sample_rate"),
+				),
+			},
+			{
+				// Unset, sample_rate keeps the route's rate: nothing is sent and the plan is empty.
+				Config: testAccShadowConfig(rnd, `
+  name = "tf-acc-shadow-route-renamed"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(route, "name", "tf-acc-shadow-route-renamed"),
+					resource.TestCheckResourceAttr(route, "sample_rate", "0.25"),
+					resource.TestCheckResourceAttr(dsRoute, "sample_rate", "0.25"),
+				),
+			},
+			{
+				ResourceName:      dest,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				// The API keeps 0.3333; state keeps the configured 0.33333, so the plan after apply
+				// is empty.
+				Config: testAccShadowConfig(rnd, `
+  name        = "tf-acc-shadow-route-renamed"
+  sample_rate = 0.33333`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(route, "sample_rate", "0.33333"),
+					resource.TestCheckResourceAttr(dsRoute, "sample_rate", "0.3333"),
+				),
+			},
+		},
+	})
+}
+
+// A source checked by a static credential: header auth on X-Webhook-Token with a generated token,
+// then bearer, which keeps the token, then basic with a configured username:password, which the
+// API stores as its base64 and state keeps as configured.
+func TestAccSourceResource_headerAuth(t *testing.T) {
+	slug := fmt.Sprintf("tf-acc-src-hdr-%d", acctest.RandInt())
+	const src, ds = "hookbase_source.test", "data.hookbase_source.test"
+	config := func(body string) string {
+		return testAccProviderConfig + fmt.Sprintf(`
+resource "hookbase_source" "test" {
+  name          = "tf-acc-src-header-auth"
+  slug          = %q
+  provider_type = "custom"
+%s
+}
+
+data "hookbase_source" "test" {
+  id = hookbase_source.test.id
+}
+`, slug, body)
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config(`
+  verification_method = "header"`),
+				ExpectError: regexp.MustCompile(`needs verification_header`),
+			},
+			{
+				Config: config(`
+  verification_method = "header"
+  verification_header = "X-Webhook-Token"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(src, "verification_method", "header"),
+					resource.TestCheckResourceAttr(src, "verification_header", "X-Webhook-Token"),
+					resource.TestCheckResourceAttrSet(src, "signing_secret"),
+					resource.TestCheckResourceAttr(src, "has_signing_secret", "true"),
+					resource.TestCheckResourceAttr(src, "reject_invalid_signatures", "true"),
+					resource.TestCheckResourceAttr(ds, "verification_method", "header"),
+					resource.TestCheckResourceAttr(ds, "verification_header", "x-webhook-token"),
+				),
+			},
+			{
+				// bearer and header share a plain token, so the switch keeps it.
+				Config: config(`
+  verification_method = "bearer"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(src, "verification_method", "bearer"),
+					resource.TestCheckNoResourceAttr(src, "verification_header"),
+					resource.TestCheckResourceAttrSet(src, "signing_secret"),
+					resource.TestCheckResourceAttr(ds, "verification_method", "bearer"),
+					resource.TestCheckNoResourceAttr(ds, "verification_header"),
+				),
+			},
+			{
+				Config: config(`
+  verification_method = "basic"
+  signing_secret      = "ci-user:s3cret-passw0rd-x"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(src, "verification_method", "basic"),
+					resource.TestCheckResourceAttr(src, "signing_secret", "ci-user:s3cret-passw0rd-x"),
+				),
+			},
+			{
+				// Imported, the credential is the API's form (the base64 pair).
+				ResourceName:            src,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"signing_secret"},
 			},
 		},
 	})

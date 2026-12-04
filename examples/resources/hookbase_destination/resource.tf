@@ -49,3 +49,14 @@ resource "hookbase_destination" "orders_bridge" {
     applicationId   = hookbase_webhook_application.acme.id
   })
 }
+
+# Shadow destination (Pro and Business): receives sampled, PII-scrubbed copies of production
+# webhooks, for example in a preview deployment, and never production delivery. purpose is set at
+# create: changing it replaces the destination. A shadow destination is always type http, never
+# uses a static IP, and its url is an external host or one of the organization's tunnel URLs.
+resource "hookbase_destination" "preview" {
+  name    = "preview-deployment"
+  slug    = "preview-deployment"
+  url     = "https://preview.example.com/webhooks/hookbase"
+  purpose = "shadow"
+}

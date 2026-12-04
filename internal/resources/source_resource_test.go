@@ -34,6 +34,8 @@ func newSourceModel(name, slug string) SourceResourceModel {
 		Description:             types.StringNull(),
 		SigningSecret:           types.StringUnknown(),
 		VerifyToken:             types.StringUnknown(),
+		VerificationMethod:      types.StringUnknown(),
+		VerificationHeader:      types.StringNull(),
 		HasSigningSecret:        types.BoolUnknown(),
 		VerifiesWithoutSecret:   types.BoolUnknown(),
 		AwaitingSigningSecret:   types.BoolUnknown(),
@@ -392,6 +394,7 @@ func appliedModel() SourceResourceModel {
 	m.RateLimitPerMinute = types.Int64Value(60)
 	m.SigningSecret = types.StringValue("generated")
 	m.VerifyToken = types.StringNull()
+	m.VerificationMethod = types.StringValue("signature")
 	m.HasSigningSecret = types.BoolValue(true)
 	m.VerifiesWithoutSecret = types.BoolValue(false)
 	m.AwaitingSigningSecret = types.BoolValue(false)

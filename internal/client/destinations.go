@@ -49,8 +49,13 @@ type Destination struct {
 	// RevealDestinationSecret.
 	HasSigningSecret bool    `json:"hasSigningSecret"`
 	SigningSecret    *string `json:"signingSecret,omitempty"`
-	CreatedAt        string  `json:"createdAt"`
-	UpdatedAt        string  `json:"updatedAt"`
+	// Purpose is "live" or "shadow" (API 0153): a shadow destination receives sampled, scrubbed
+	// copies of the events its routes match and never a delivery. It is fixed at create. Kept as a
+	// string so a value added later reads back as sent; nil from an API that predates it, whose
+	// destinations are all live.
+	Purpose   *string `json:"purpose"`
+	CreatedAt string  `json:"createdAt"`
+	UpdatedAt string  `json:"updatedAt"`
 }
 
 type CreateDestinationRequest struct {
@@ -69,11 +74,15 @@ type CreateDestinationRequest struct {
 	BatchWindowSeconds *int              `json:"batchWindowSeconds,omitempty"`
 	FieldMapping       []FieldMapping    `json:"fieldMapping,omitempty"`
 	UseStaticIP        *bool             `json:"useStaticIp,omitempty"`
+	// Purpose is "live" (the API's default when omitted) or "shadow".
+	Purpose *string `json:"purpose,omitempty"`
 }
 
 // UpdateDestinationRequest is the PATCH body; a nil field is left out and keeps the stored value.
 // Headers is a pointer so that a pointer to a nil map sends JSON null (clear), and Config clears
 // with json.RawMessage("null"). The API refuses signingSecret here, so there is no field for it.
+// purpose has none either: it never changes (409 PURPOSE_IMMUTABLE for another value), so the
+// resource never sends it on update.
 type UpdateDestinationRequest struct {
 	Name               *string            `json:"name,omitempty"`
 	URL                *string            `json:"url,omitempty"`

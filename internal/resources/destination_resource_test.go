@@ -108,6 +108,7 @@ func newDestinationPlan(destType string) DestinationResourceModel {
 		IsActive:               types.BoolValue(true),
 		SigningSecret:          types.StringUnknown(),
 		HasSigningSecret:       types.BoolUnknown(),
+		Purpose:                types.StringUnknown(),
 		CreatedAt:              types.StringUnknown(),
 		UpdatedAt:              types.StringUnknown(),
 	}
@@ -294,7 +295,7 @@ func TestDestinationUpdate_UnrefreshedUpgradeKeepsPlannedNulls(t *testing.T) {
 
 	old := newDestinationPlan("http")
 	old.ID, old.URL = types.StringValue("dst_1"), types.StringValue("https://example.com/hook")
-	old.SigningSecret, old.HasSigningSecret = types.StringNull(), types.BoolNull()
+	old.SigningSecret, old.HasSigningSecret, old.Purpose = types.StringNull(), types.BoolNull(), types.StringNull()
 	old.CreatedAt, old.UpdatedAt = types.StringValue(dest.CreatedAt), types.StringValue(dest.UpdatedAt)
 
 	plan := old
@@ -306,13 +307,15 @@ func TestDestinationUpdate_UnrefreshedUpgradeKeepsPlannedNulls(t *testing.T) {
 		t.Fatalf("Update: %v", resp.Diagnostics)
 	}
 	got := modelOf[DestinationResourceModel](t, resp.State)
-	if !got.HasSigningSecret.IsNull() || !got.SigningSecret.IsNull() {
-		t.Errorf("has_signing_secret = %v, signing_secret = %v; want the planned nulls", got.HasSigningSecret, got.SigningSecret)
+	if !got.HasSigningSecret.IsNull() || !got.SigningSecret.IsNull() || !got.Purpose.IsNull() {
+		t.Errorf("has_signing_secret = %v, signing_secret = %v, purpose = %v; want the planned nulls",
+			got.HasSigningSecret, got.SigningSecret, got.Purpose)
 	}
 
-	// The next refresh fills both in.
-	if got := readDestination(t, r, resp.State); !got.HasSigningSecret.ValueBool() || got.SigningSecret.ValueString() != "whsec_existing" {
-		t.Errorf("after refresh has_signing_secret = %v, signing_secret = %v", got.HasSigningSecret, got.SigningSecret)
+	// The next refresh fills them in; an API that predates purpose reads as live.
+	if got := readDestination(t, r, resp.State); !got.HasSigningSecret.ValueBool() || got.SigningSecret.ValueString() != "whsec_existing" ||
+		got.Purpose.ValueString() != "live" {
+		t.Errorf("after refresh has_signing_secret = %v, signing_secret = %v, purpose = %v", got.HasSigningSecret, got.SigningSecret, got.Purpose)
 	}
 }
 

@@ -41,4 +41,6 @@ Look up an existing Hookbase source by ID or slug.
 - `reject_invalid_signatures` (Boolean)
 - `transient_mode` (Boolean)
 - `updated_at` (String)
+- `verification_header` (String) The header (lowercase) a verification_method = "header" source reads its token from, or null.
+- `verification_method` (String) How ingest checks a request: signature (the provider's), or a static credential with bearer, basic or header.
 - `verifies_without_secret` (Boolean) True when the provider signs with a key it publishes (wise, wise-sandbox, aws-sns), so no signing secret is stored or needed.
