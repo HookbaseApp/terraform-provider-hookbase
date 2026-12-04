@@ -209,7 +209,9 @@ func (r *SourceResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 					"asana and notion issue it only after the ingest URL is registered, so leave it unset at " +
 					"create (awaiting_signing_secret is true) and set it once received; " +
 					"wise, wise-sandbox and aws-sns verify against keys the vendor publishes, so it must be " +
-					"omitted (verifies_without_secret is true). " +
+					"omitted (verifies_without_secret is true); " +
+					"chargebee and pipedrive sign with HTTP Basic, so set username:password, which the API " +
+					"stores as its base64 and which shows no diff against the configured value. " +
 					"For a source with verification_method bearer, basic or header it is the credential the " +
 					"sender sends instead; see verification_method. The API stores a bearer token without a " +
 					"pasted \"Bearer \" prefix and a basic username:password as its base64, which shows no " +
@@ -706,7 +708,8 @@ func verificationMethodChanged(plan, state SourceResourceModel) bool {
 // readSigningSecret returns the source's secret for state. A source with no secret (built-in
 // providers, asana/notion before the vendor issues one, an import of either) is null — never "".
 // When the reveal call fails, prior is kept rather than guessing. A header-auth credential is
-// stored normalized ("Bearer abc" as "abc", "user:pass" as its base64), so prior is also kept when
+// stored normalized ("Bearer abc" as "abc", "user:pass" as its base64), and so is a provider's
+// secret (trimmed; a chargebee or pipedrive "user:pass" as its base64), so prior is also kept when
 // it is what the API would store as the revealed value.
 func (r *SourceResource) readSigningSecret(ctx context.Context, source *client.Source, prior types.String) types.String {
 	if !source.HasSigningSecret {
@@ -720,7 +723,11 @@ func (r *SourceResource) readSigningSecret(ctx context.Context, source *client.S
 	if source.VerificationMethod != nil {
 		method = *source.VerificationMethod
 	}
-	if !prior.IsNull() && !prior.IsUnknown() && storedSecretMatches(method, prior.ValueString(), secret) {
+	provider := ""
+	if source.Provider != nil {
+		provider = *source.Provider
+	}
+	if !prior.IsNull() && !prior.IsUnknown() && storedSecretMatches(method, provider, prior.ValueString(), secret) {
 		return prior
 	}
 	return types.StringValue(secret)

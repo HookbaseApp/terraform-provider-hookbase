@@ -49,21 +49,29 @@ func TestNormalizeHeaderAuthSecret(t *testing.T) {
 
 func TestStoredSecretMatches(t *testing.T) {
 	cases := []struct {
-		method, configured, revealed string
-		want                         bool
+		method, provider, configured, revealed string
+		want                                   bool
 	}{
-		{"basic", "user:pass", "dXNlcjpwYXNz", true},
-		{"basic", "user:other", "dXNlcjpwYXNz", false},
-		{"bearer", "Bearer tok_abcdefghijklmnop", "tok_abcdefghijklmnop", true},
-		{"header", "tok_abcdefghijklmnop", "tok_abcdefghijklmnop", true},
-		// A method added to the API later, and the provider's signature: compared exactly.
-		{"mtls", " tok ", "tok", false},
-		{"signature", "whsec_abc", "whsec_abc", true},
-		{"signature", "Bearer whsec_abc", "whsec_abc", false},
+		{"basic", "custom", "user:pass", "dXNlcjpwYXNz", true},
+		{"basic", "custom", "user:other", "dXNlcjpwYXNz", false},
+		{"bearer", "custom", "Bearer tok_abcdefghijklmnop", "tok_abcdefghijklmnop", true},
+		{"header", "custom", "tok_abcdefghijklmnop", "tok_abcdefghijklmnop", true},
+		// A method added to the API later: compared exactly.
+		{"mtls", "custom", " tok ", "tok", false},
+		// The provider's signature: trimmed, as the API stores it.
+		{"signature", "stripe", "whsec_abc", "whsec_abc", true},
+		{"signature", "stripe", "  whsec_abc\n", "whsec_abc", true},
+		{"signature", "stripe", "Bearer whsec_abc", "whsec_abc", false},
+		{"signature", "github", "user:pass", "dXNlcjpwYXNz", false},
+		// chargebee and pipedrive sign with HTTP Basic: the API stores user:pass as its base64.
+		{"signature", "chargebee", "user:pass", "dXNlcjpwYXNz", true},
+		{"signature", "pipedrive", " Basic user:pass ", "dXNlcjpwYXNz", true},
+		{"signature", "chargebee", "dXNlcjpwYXNz", "dXNlcjpwYXNz", true},
+		{"signature", "chargebee", "user:other", "dXNlcjpwYXNz", false},
 	}
 	for _, tc := range cases {
-		if got := storedSecretMatches(tc.method, tc.configured, tc.revealed); got != tc.want {
-			t.Errorf("storedSecretMatches(%q, %q, %q) = %v, want %v", tc.method, tc.configured, tc.revealed, got, tc.want)
+		if got := storedSecretMatches(tc.method, tc.provider, tc.configured, tc.revealed); got != tc.want {
+			t.Errorf("storedSecretMatches(%q, %q, %q, %q) = %v, want %v", tc.method, tc.provider, tc.configured, tc.revealed, got, tc.want)
 		}
 	}
 }
