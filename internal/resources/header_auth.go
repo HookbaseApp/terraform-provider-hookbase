@@ -139,13 +139,38 @@ func forgivingBase64Decode(s string) ([]byte, bool) {
 	return decoded, true
 }
 
-// storedSecretMatches reports whether the API, given the configured secret for a source checked
-// by method, stores the revealed one. For a header-auth method that is the credential after the
-// API's normalization ("Bearer abc" stores "abc", "user:pass" its base64); for the provider's
-// signature it is the exact value, as before header auth.
-func storedSecretMatches(method, configured, revealed string) bool {
+// storedSecretMatches reports whether the API, given the configured secret for a source of
+// provider checked by method, stores the revealed one. For a header-auth method that is the
+// credential after the API's normalization ("Bearer abc" stores "abc", "user:pass" its base64); for
+// the provider's signature it is the secret after normalizeProviderSecret. A method added to the
+// API later is compared exactly.
+func storedSecretMatches(method, provider, configured, revealed string) bool {
 	if isHeaderAuthMethod(method) {
 		return normalizeHeaderAuthSecret(method, configured) == revealed
 	}
-	return configured == revealed
+	if method != "signature" {
+		return configured == revealed
+	}
+	return normalizeProviderSecret(provider, configured) == revealed
+}
+
+// basicAuthProviders are the providers whose signature is an HTTP Basic pair: the API's
+// isBasicAuthProvider (a shared_secret scheme with the "Basic " prefix). The API stores their
+// "username:password" secret as its base64.
+var basicAuthProviders = map[string]bool{"chargebee": true, "pipedrive": true}
+
+// normalizeProviderSecret mirrors the API's create and update: the secret is trimmed, and for a
+// basic-auth provider a pasted "Basic " prefix is dropped and a "username:password" pair is stored
+// as its base64. Anything else is stored as trimmed. Without this, a pair configured for chargebee
+// or pipedrive read back as base64 and showed a diff on every plan.
+func normalizeProviderSecret(provider, secret string) string {
+	trimmed := client.TrimLikeJavaScript(secret)
+	if !basicAuthProviders[provider] {
+		return trimmed
+	}
+	bare := stripAuthScheme(trimmed, "basic")
+	if strings.Contains(bare, ":") {
+		return base64.StdEncoding.EncodeToString([]byte(bare))
+	}
+	return bare
 }
