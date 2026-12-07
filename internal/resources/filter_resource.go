@@ -59,7 +59,7 @@ func (r *FilterResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Required:    true,
 			},
 			"slug": schema.StringAttribute{
-				Description: "URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource.",
+				Description: "URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource. The API refuses to delete a filter that routes use, so before changing it on such a filter, add `lifecycle { create_before_destroy = true }`.",
 				Optional:    true,
 				Computed:    true,
 				PlanModifiers: []planmodifier.String{

@@ -44,7 +44,7 @@ resource "hookbase_filter" "high_value" {
 
 - `description` (String) Filter description.
 - `logic` (String) Logic operator for combining conditions: AND or OR.
-- `slug` (String) URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource.
+- `slug` (String) URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource. The API refuses to delete a filter that routes use, so before changing it on such a filter, add `lifecycle { create_before_destroy = true }`.
 
 ### Read-Only
 
