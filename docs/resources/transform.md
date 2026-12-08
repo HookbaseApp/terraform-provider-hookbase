@@ -50,7 +50,7 @@ resource "hookbase_transform" "enrich_payload" {
 - `input_format` (String) Input format: json, xml, or text.
 - `is_active` (Boolean) Whether the transform is active.
 - `output_format` (String) Output format: json, xml, or text.
-- `slug` (String) URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource.
+- `slug` (String) URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource. The API refuses to delete a transform that routes or outbound subscriptions use, so before changing it on such a transform, add `lifecycle { create_before_destroy = true }`.
 - `transform_type` (String) Transform type: jsonata, javascript, typescript, liquid, xslt, jmespath, jsonlogic, or jq. jq needs transform isolation enabled on the server.
 
 ### Read-Only

@@ -62,7 +62,7 @@ func (r *TransformResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Required:    true,
 			},
 			"slug": schema.StringAttribute{
-				Description: "URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource.",
+				Description: "URL-safe identifier. Auto-generated from name if not provided. Changing this forces a new resource. The API refuses to delete a transform that routes or outbound subscriptions use, so before changing it on such a transform, add `lifecycle { create_before_destroy = true }`.",
 				Optional:    true,
 				Computed:    true,
 				PlanModifiers: []planmodifier.String{
