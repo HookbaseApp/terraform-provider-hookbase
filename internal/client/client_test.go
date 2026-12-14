@@ -211,6 +211,56 @@ func TestAPIErrorHandling(t *testing.T) {
 	}
 }
 
+// A body that fails the API's schema is answered with error "Invalid input" and the reasons only in
+// details (zod's flattenError). They belong in the diagnostic: a refused filterExpression or event
+// type schema says why only there.
+func TestValidationErrorDetailsAreInTheMessage(t *testing.T) {
+	const reason = `Invalid JSONata filter expression: regex "^(a+)+$" can backtrack catastrophically`
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "field and form errors",
+			body: `{"error":"Invalid input","details":{"formErrors":["Unrecognized key: \"x\""],` +
+				`"fieldErrors":{"priorityOverride":["Too big"],"filterExpression":["` + strings.ReplaceAll(reason, `"`, `\"`) + `"]}}}`,
+			want: `API error (400): Invalid input: Unrecognized key: "x"; filterExpression: ` + reason + `; priorityOverride: Too big`,
+		},
+		{
+			name: "no details",
+			body: `{"error":"conditions[0].value: ` + strings.ReplaceAll(reason, `"`, `\"`) + `","code":"REGEX_UNSAFE"}`,
+			want: `API error (400): conditions[0].value: ` + reason,
+		},
+		{
+			name: "empty details",
+			body: `{"error":"Invalid input","details":{"formErrors":[],"fieldErrors":{}}}`,
+			want: `API error (400): Invalid input`,
+		},
+		{
+			name: "details of another shape",
+			body: `{"error":"Bad Request","details":"something else"}`,
+			want: `API error (400): Bad Request`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			c := &Client{BaseURL: srv.URL, OrganizationID: "org-1", APIKey: "key", HTTPClient: srv.Client()}
+			err := c.Post(context.Background(), "/webhook-subscriptions", map[string]string{}, nil)
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestNotFoundHandling(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -51,7 +51,7 @@ resource "hookbase_event_type" "order_failed" {
 - `example_payload` (String) Example payload as JSON string.
 - `is_deprecated` (Boolean) Whether the event type is deprecated.
 - `is_enabled` (Boolean) Whether the event type is enabled.
-- `schema` (String) JSON Schema for payload validation.
+- `schema` (String) JSON Schema for payload validation. The API refuses a `pattern` or `patternProperties` regex that can backtrack catastrophically with a 400 that gives the reason, on create and on any update (the provider sends the schema with every update); rewrite it so each piece of text can match only one way, e.g. `^(\w+\s?)*$` as `^(\w+\s)*\w*$`.
 
 ### Read-Only
 

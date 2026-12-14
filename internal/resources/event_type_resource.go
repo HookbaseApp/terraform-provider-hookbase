@@ -82,8 +82,11 @@ func (r *EventTypeResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Optional:    true,
 			},
 			"schema": schema.StringAttribute{
-				Description: "JSON Schema for payload validation.",
-				Optional:    true,
+				Description: "JSON Schema for payload validation. The API refuses a `pattern` or `patternProperties` " +
+					"regex that can backtrack catastrophically with a 400 that gives the reason, on create and on any " +
+					"update (the provider sends the schema with every update); " +
+					"rewrite it so each piece of text can match only one way, e.g. `^(\\w+\\s?)*$` as `^(\\w+\\s)*\\w*$`.",
+				Optional: true,
 			},
 			"example_payload": schema.StringAttribute{
 				Description: "Example payload as JSON string.",

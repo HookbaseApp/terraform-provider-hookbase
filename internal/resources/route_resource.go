@@ -98,7 +98,9 @@ func (r *RouteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"filter_conditions": schema.StringAttribute{
 				Description: "Inline filter conditions as a JSON array (use jsonencode). Key order and " +
-					"formatting are ignored when comparing with the API's copy.",
+					"formatting are ignored when comparing with the API's copy. The API refuses a `regex` condition that " +
+					"can backtrack catastrophically with a 400 that gives the reason; " +
+					"rewrite it so each piece of text can match only one way, e.g. `^(\\w+\\s?)*$` as `^(\\w+\\s)*\\w*$`.",
 				Optional: true,
 			},
 			"filter_logic": schema.StringAttribute{
