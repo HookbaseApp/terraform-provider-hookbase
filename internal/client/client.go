@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,14 +30,38 @@ type APIError struct {
 	Details    interface{} `json:"details,omitempty"`
 }
 
-// StatusError is an error status the API answered. Its message is the API's error text, or the
-// raw body when there is none. Code is the API's machine-readable code when it sent one (e.g.
+// StatusError is an error status the API answered. Its message is the API's error text, followed
+// by the reasons in a validation error's details (see validationReasons), or the raw body when
+// there is no error text. Code is the API's machine-readable code when it sent one (e.g.
 // SOURCE_CONNECTED, CONNECT_OUTCOME_UNKNOWN), and RetryAfter the seconds a 429 asked to wait.
 type StatusError struct {
 	StatusCode int
 	Message    string
 	Code       string
 	RetryAfter int
+}
+
+// validationReasons returns the messages in the details of an API validation error, as
+// "field: message" joined with "; ", or "" when there are none. A request body that fails the
+// API's schema is answered with error "Invalid input" and the reasons only in details (zod's
+// flattened {formErrors, fieldErrors}): for example why a filterExpression or an event type's
+// schema was refused. Details of another shape add nothing.
+func validationReasons(body []byte) string {
+	var v struct {
+		Details struct {
+			FormErrors  []string            `json:"formErrors"`
+			FieldErrors map[string][]string `json:"fieldErrors"`
+		} `json:"details"`
+	}
+	// A type mismatch only leaves the mismatched part empty, so the error is not needed.
+	_ = json.Unmarshal(body, &v)
+	reasons := slices.Clone(v.Details.FormErrors)
+	for _, field := range slices.Sorted(maps.Keys(v.Details.FieldErrors)) {
+		for _, m := range v.Details.FieldErrors[field] {
+			reasons = append(reasons, field+": "+m)
+		}
+	}
+	return strings.Join(reasons, "; ")
 }
 
 // HasCode reports whether err is an API error with the given code.
@@ -236,6 +262,9 @@ func (c *Client) doRequestWith(ctx context.Context, method, url string, body int
 			var apiErr APIError
 			if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error != "" {
 				msg = apiErr.Error
+				if reasons := validationReasons(respBody); reasons != "" {
+					msg += ": " + reasons
+				}
 			}
 			return &StatusError{StatusCode: resp.StatusCode, Message: msg, Code: apiErr.Code, RetryAfter: apiErr.RetryAfter}
 		}
