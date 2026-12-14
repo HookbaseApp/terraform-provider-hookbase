@@ -23,7 +23,7 @@ resource "hookbase_webhook_subscription" "acme_order_created" {
 resource "hookbase_webhook_subscription" "acme_order_failed" {
   endpoint_id       = hookbase_webhook_endpoint.acme_orders.id
   event_type_id     = hookbase_event_type.order_failed.id
-  filter_expression = "event.data.amount > 100"
+  filter_expression = "order.total > 100"  # JSONata, evaluated against the payload
   priority_override = 0  # Critical
 }
 ```
@@ -38,7 +38,7 @@ resource "hookbase_webhook_subscription" "acme_order_failed" {
 
 ### Optional
 
-- `filter_expression` (String) CEL or JSONPath filter expression for event filtering.
+- `filter_expression` (String) JSONata expression evaluated against the event's payload when an event is sent (at most 1000 characters). The endpoint gets the event only when the result is truthy by JSONata's `$boolean` rules (false, 0, "", [] and a path that matches nothing mean skip); `$eventType` and `$labels` are bound. The API refuses an expression that doesn't compile, or that has a regex literal that can backtrack catastrophically, with a 400 that gives the reason, on create and on any update (the provider sends the expression with every update); rewrite such a regex so each piece of text can match only one way, e.g. `/^(\w+\s?)*$/` as `/^(\w+\s)*\w*$/`.
 - `is_enabled` (Boolean) Whether the subscription is enabled.
 - `label_filter_mode` (String) Label filter matching mode: all or any.
 - `label_filters` (String) Label filters as a JSON object.

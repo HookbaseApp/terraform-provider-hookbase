@@ -72,8 +72,14 @@ func (r *WebhookSubscriptionResource) Schema(_ context.Context, _ resource.Schem
 				},
 			},
 			"filter_expression": schema.StringAttribute{
-				Description: "CEL or JSONPath filter expression for event filtering.",
-				Optional:    true,
+				Description: "JSONata expression evaluated against the event's payload when an event is sent (at most " +
+					"1000 characters). The endpoint gets the event only when the result is truthy by JSONata's " +
+					"`$boolean` rules (false, 0, \"\", [] and a path that matches nothing mean skip); `$eventType` " +
+					"and `$labels` are bound. The API refuses an expression that doesn't compile, or that has a regex " +
+					"literal that can backtrack catastrophically, with a 400 that gives the reason, on create and on " +
+					"any update (the provider sends the expression with every update); rewrite such a regex so each " +
+					"piece of text can match only one way, e.g. `/^(\\w+\\s?)*$/` as `/^(\\w+\\s)*\\w*$/`.",
+				Optional: true,
 			},
 			"label_filters": schema.StringAttribute{
 				Description: "Label filters as a JSON object.",

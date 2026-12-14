@@ -78,7 +78,7 @@ resource "hookbase_route" "stripe_to_preview" {
 - `failover_after_attempts` (Number) Number of delivery attempts before failing over.
 - `failover_destination_ids` (List of String) IDs of destinations to failover to.
 - `failure_threshold` (Number) Number of consecutive failures before triggering a notification.
-- `filter_conditions` (String) Inline filter conditions as a JSON array (use jsonencode). Key order and formatting are ignored when comparing with the API's copy.
+- `filter_conditions` (String) Inline filter conditions as a JSON array (use jsonencode). Key order and formatting are ignored when comparing with the API's copy. The API refuses a `regex` condition that can backtrack catastrophically with a 400 that gives the reason; rewrite it so each piece of text can match only one way, e.g. `^(\w+\s?)*$` as `^(\w+\s)*\w*$`.
 - `filter_id` (String) ID of a saved filter to apply.
 - `filter_logic` (String) Logic for combining filter conditions: AND or OR.
 - `hold_on_circuit_open` (Boolean) While the route's circuit is open, hold its deliveries and send them once the destination recovers, instead of dead-lettering them. When not set, the route keeps its current value (a new route gets the API default, true), so a value changed outside Terraform is left alone. Turning it off does not release deliveries already held; they are dead-lettered on their next attempt while the circuit stays open.

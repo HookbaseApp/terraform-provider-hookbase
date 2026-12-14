@@ -37,7 +37,7 @@ resource "hookbase_filter" "high_value" {
 
 ### Required
 
-- `conditions` (String) JSON string of conditions array. Each condition has field, operator, and value.
+- `conditions` (String) JSON string of conditions array. Each condition has field, operator, and value. The API refuses a `regex` condition that can backtrack catastrophically with a 400 that gives the reason, on create and on any update (the provider sends the conditions with every update); rewrite it so each piece of text can match only one way, e.g. `^(\w+\s?)*$` as `^(\w+\s)*\w*$`.
 - `name` (String) Filter name.
 
 ### Optional
