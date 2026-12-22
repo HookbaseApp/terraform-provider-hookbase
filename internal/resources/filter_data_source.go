@@ -22,6 +22,7 @@ type FilterDataSourceModel struct {
 	Description types.String `tfsdk:"description"`
 	Conditions  types.String `tfsdk:"conditions"`
 	Logic       types.String `tfsdk:"logic"`
+	IsActive    types.Bool   `tfsdk:"is_active"`
 	CreatedAt   types.String `tfsdk:"created_at"`
 	UpdatedAt   types.String `tfsdk:"updated_at"`
 }
@@ -44,8 +45,11 @@ func (d *FilterDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 			"description": schema.StringAttribute{Computed: true},
 			"conditions":  schema.StringAttribute{Computed: true, Description: "JSON array of filter conditions."},
 			"logic":       schema.StringAttribute{Computed: true},
-			"created_at":  schema.StringAttribute{Computed: true},
-			"updated_at":  schema.StringAttribute{Computed: true},
+			"is_active": schema.BoolAttribute{Computed: true, Description: "Whether the filter is on. While it " +
+				"is off, a route that uses it through `filter_id` and has no `filter_conditions` of its own " +
+				"forwards every event that passes the route's schema."},
+			"created_at": schema.StringAttribute{Computed: true},
+			"updated_at": schema.StringAttribute{Computed: true},
 		},
 	}
 }
@@ -91,6 +95,7 @@ func (d *FilterDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 	config.Slug = types.StringValue(f.Slug)
 	config.Description = stringPtrToValue(f.Description)
 	config.Logic = types.StringValue(f.Logic)
+	config.IsActive = types.BoolValue(f.Active())
 	config.CreatedAt = types.StringValue(f.CreatedAt)
 	config.UpdatedAt = types.StringValue(f.UpdatedAt)
 
