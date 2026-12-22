@@ -561,3 +561,56 @@ func TestDestinationTypeValidator(t *testing.T) {
 		}
 	}
 }
+
+// The number attributes take the API's ranges (api routes/destinations.ts), so a value it would
+// refuse with a 400 fails at plan time instead. Every one is an Int64, so a fractional value,
+// which the API also refuses, can't be configured at all.
+func TestDestinationNumberRanges(t *testing.T) {
+	attrs := schemaOf(t, &DestinationResource{}).Attributes
+	for name, r := range map[string][2]int64{
+		"timeout_ms":               {1000, 60000},
+		"throttle_rate_limit":      {1, 100000},
+		"throttle_max_concurrency": {1, 1000},
+		"throttle_queue_limit":     {1, 100000},
+		"batch_size":               {1, 1000},
+		"batch_window_seconds":     {0, 300},
+	} {
+		a, ok := attrs[name].(schema.Int64Attribute)
+		if !ok {
+			t.Errorf("%s is not an Int64 attribute", name)
+			continue
+		}
+		check := func(v int64) bool {
+			var resp validator.Int64Response
+			for _, val := range a.Validators {
+				val.ValidateInt64(context.Background(), validator.Int64Request{Path: path.Root(name), ConfigValue: types.Int64Value(v)}, &resp)
+			}
+			return !resp.Diagnostics.HasError()
+		}
+		lo, hi := r[0], r[1]
+		if !check(lo) || !check(hi) {
+			t.Errorf("%s rejects its bounds %d or %d", name, lo, hi)
+		}
+		if check(lo-1) || check(hi+1) {
+			t.Errorf("%s accepts %d or %d, outside %d-%d", name, lo-1, hi+1, lo, hi)
+		}
+	}
+}
+
+// batch_size and batch_window_seconds are stored but change no delivery; the descriptions say so
+// rather than promising batching.
+func TestDestinationBatchDescriptions(t *testing.T) {
+	attrs := schemaOf(t, &DestinationResource{}).Attributes
+	size := attrs["batch_size"].(schema.Int64Attribute).Description
+	window := attrs["batch_window_seconds"].(schema.Int64Attribute).Description
+	for _, want := range []string{"1 to 1000", "does not change", "24 events", "own message"} {
+		if !strings.Contains(size, want) {
+			t.Errorf("batch_size description lacks %q: %s", want, size)
+		}
+	}
+	for _, want := range []string{"0 to 300", "does not change", "30 seconds", "own message"} {
+		if !strings.Contains(window, want) {
+			t.Errorf("batch_window_seconds description lacks %q: %s", want, window)
+		}
+	}
+}

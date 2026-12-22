@@ -15,3 +15,17 @@ resource "hookbase_filter" "high_value" {
     }
   ])
 }
+
+# A filter turned off. Routes that use it through filter_id, with no filter_conditions of their
+# own, forward every event that passes their schema until it is turned back on.
+resource "hookbase_filter" "eu_only" {
+  name      = "eu-only"
+  is_active = false
+  conditions = jsonencode([
+    {
+      field    = "data.object.region"
+      operator = "equals"
+      value    = "eu"
+    }
+  ])
+}
