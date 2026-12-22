@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -142,10 +143,13 @@ func (r *DestinationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"timeout_ms": schema.Int64Attribute{
-				Description: "Delivery timeout in milliseconds.",
+				Description: "Delivery timeout in milliseconds, a whole number from 1000 to 60000. Defaults to 30000.",
 				Optional:    true,
 				Computed:    true,
 				Default:     int64default.StaticInt64(30000),
+				Validators: []validator.Int64{
+					int64validator.Between(1000, 60000),
+				},
 			},
 			"throttle_mode": schema.StringAttribute{
 				Description: "Delivery throttling mode: \"off\" (no throttling), \"rate\" (fixed rate limit, requires throttle_rate_limit and throttle_rate_unit), or \"concurrency\" (max concurrent in-flight deliveries, requires throttle_max_concurrency). Defaults to \"off\".",
@@ -157,8 +161,11 @@ func (r *DestinationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"throttle_rate_limit": schema.Int64Attribute{
-				Description: "Maximum number of deliveries per throttle_rate_unit. Required when throttle_mode is \"rate\".",
+				Description: "Maximum number of deliveries per throttle_rate_unit, a whole number from 1 to 100000. Required when throttle_mode is \"rate\".",
 				Optional:    true,
+				Validators: []validator.Int64{
+					int64validator.Between(1, 100000),
+				},
 			},
 			"throttle_rate_unit": schema.StringAttribute{
 				Description: "Time unit for throttle_rate_limit: second, minute, or hour. Required when throttle_mode is \"rate\".",
@@ -168,12 +175,18 @@ func (r *DestinationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"throttle_max_concurrency": schema.Int64Attribute{
-				Description: "Maximum number of concurrent in-flight deliveries to this destination. Required when throttle_mode is \"concurrency\".",
+				Description: "Maximum number of concurrent in-flight deliveries to this destination, a whole number from 1 to 1000. Required when throttle_mode is \"concurrency\".",
 				Optional:    true,
+				Validators: []validator.Int64{
+					int64validator.Between(1, 1000),
+				},
 			},
 			"throttle_queue_limit": schema.Int64Attribute{
-				Description: "Maximum number of deliveries to queue while throttled. Optional for both \"rate\" and \"concurrency\" modes.",
+				Description: "Maximum number of deliveries to queue while throttled, a whole number from 1 to 100000. Optional for both \"rate\" and \"concurrency\" modes.",
 				Optional:    true,
+				Validators: []validator.Int64{
+					int64validator.Between(1, 100000),
+				},
 			},
 			"type": schema.StringAttribute{
 				Description: "Destination type: http (the default), the queues sqs, eventbridge, servicebus, " +
@@ -205,12 +218,23 @@ func (r *DestinationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Sensitive: true,
 			},
 			"batch_size": schema.Int64Attribute{
-				Description: "Number of events to batch per delivery.",
-				Optional:    true,
+				Description: "A whole number from 1 to 1000. The API stores it, but it does not change how any " +
+					"destination delivers: a storage destination (s3, r2, gcs, azure_blob) writes files of at most " +
+					"24 events, and a queue destination (sqs, eventbridge, servicebus, pubsub, oci_queue) sends " +
+					"each delivery as its own message, whatever it is set to.",
+				Optional: true,
+				Validators: []validator.Int64{
+					int64validator.Between(1, 1000),
+				},
 			},
 			"batch_window_seconds": schema.Int64Attribute{
-				Description: "Time window in seconds to collect events before batching.",
-				Optional:    true,
+				Description: "A whole number from 0 to 300. The API stores it, but it does not change how any " +
+					"destination delivers: a storage destination's batch waits at most 30 seconds, and a queue " +
+					"destination sends each delivery as its own message, whatever it is set to.",
+				Optional: true,
+				Validators: []validator.Int64{
+					int64validator.Between(0, 300),
+				},
 			},
 			"use_static_ip": schema.BoolAttribute{
 				Description: "Use a static IP for deliveries.",
