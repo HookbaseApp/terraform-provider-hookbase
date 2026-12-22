@@ -25,6 +25,7 @@ Look up an existing Hookbase filter by ID or slug.
 - `created_at` (String)
 - `description` (String)
 - `id` (String) The ID of this resource.
+- `is_active` (Boolean) Whether the filter is on. While it is off, a route that uses it through `filter_id` and has no `filter_conditions` of its own forwards every event that passes the route's schema.
 - `logic` (String)
 - `name` (String)
 - `updated_at` (String)

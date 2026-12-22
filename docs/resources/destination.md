@@ -102,19 +102,19 @@ resource "hookbase_destination" "preview" {
 
 - `auth_config` (Map of String, Sensitive) Authentication configuration. Sensitive — API redacts this on read.
 - `auth_type` (String) Authentication type: none, basic, bearer, api_key, or custom_header. Defaults to none.
-- `batch_size` (Number) Number of events to batch per delivery.
-- `batch_window_seconds` (Number) Time window in seconds to collect events before batching.
+- `batch_size` (Number) A whole number from 1 to 1000. The API stores it, but it does not change how any destination delivers: a storage destination (s3, r2, gcs, azure_blob) writes files of at most 24 events, and a queue destination (sqs, eventbridge, servicebus, pubsub, oci_queue) sends each delivery as its own message, whatever it is set to.
+- `batch_window_seconds` (Number) A whole number from 0 to 300. The API stores it, but it does not change how any destination delivers: a storage destination's batch waits at most 30 seconds, and a queue destination sends each delivery as its own message, whatever it is set to.
 - `config` (String, Sensitive) JSON configuration (use jsonencode) for the queue, storage and bridge types. A bridge takes {eventTypeSource = "fixed" | "field", eventType, eventTypeField, eventTypePrefix, applicationId, allowUnverifiedSources}: a fixed eventType must name an enabled event type, field reads the event type from a payload dot path, applicationId limits publishing to one application's endpoints, and only events whose sender the source verified are published unless allowUnverifiedSources is true. Creating or changing a bridge also needs the events:send permission. Credentials in a queue or storage config are masked when read back, so refresh compares them only for presence; key order and formatting are ignored.
 - `headers` (Map of String) Custom HTTP headers to include in deliveries.
 - `is_active` (Boolean) Whether the destination is active.
 - `method` (String) HTTP method for delivery. Defaults to POST.
 - `purpose` (String) live (the default) or shadow. A shadow destination receives sampled, PII-scrubbed copies of the events its routes match, for a dev tunnel or a preview deployment, and never a production delivery; see hookbase_route's sample_rate. It must be an http destination without a static IP, its url must be an external host or one of the organization's own tunnel URLs, and it needs a plan with shadow traffic (Pro or Business); the API enforces these rules and its error says which one failed. A destination's purpose never changes: changing it forces a new resource, and removing it from configuration keeps the current value.
-- `throttle_max_concurrency` (Number) Maximum number of concurrent in-flight deliveries to this destination. Required when `throttle_mode` is `"concurrency"`.
+- `throttle_max_concurrency` (Number) Maximum number of concurrent in-flight deliveries to this destination, a whole number from 1 to 1000. Required when `throttle_mode` is `"concurrency"`.
 - `throttle_mode` (String) Delivery throttling mode: `"off"` (no throttling), `"rate"` (fixed rate limit, requires `throttle_rate_limit` and `throttle_rate_unit`), or `"concurrency"` (max concurrent in-flight deliveries, requires `throttle_max_concurrency`). Defaults to `"off"`.
-- `throttle_queue_limit` (Number) Maximum number of deliveries to queue while throttled. Optional for both `"rate"` and `"concurrency"` modes.
-- `throttle_rate_limit` (Number) Maximum number of deliveries per `throttle_rate_unit`. Required when `throttle_mode` is `"rate"`.
+- `throttle_queue_limit` (Number) Maximum number of deliveries to queue while throttled, a whole number from 1 to 100000. Optional for both `"rate"` and `"concurrency"` modes.
+- `throttle_rate_limit` (Number) Maximum number of deliveries per `throttle_rate_unit`, a whole number from 1 to 100000. Required when `throttle_mode` is `"rate"`.
 - `throttle_rate_unit` (String) Time unit for `throttle_rate_limit`: `second`, `minute`, or `hour`. Required when `throttle_mode` is `"rate"`.
-- `timeout_ms` (Number) Delivery timeout in milliseconds.
+- `timeout_ms` (Number) Delivery timeout in milliseconds, a whole number from 1000 to 60000. Defaults to 30000.
 - `type` (String) Destination type: http (the default), the queues sqs, eventbridge, servicebus, pubsub and oci_queue, the storage types s3, r2, gcs and azure_blob, or bridge, which publishes each delivery as an outbound event. Queue and storage types need a plan that includes them. Changing this forces a new resource.
 - `url` (String) Destination URL to deliver webhooks to. Required for http destinations. Leave it unset for queue and storage types, which deliver through config, and for bridge destinations, which take no URL.
 - `use_static_ip` (Boolean) Use a static IP for deliveries.
